@@ -4,279 +4,286 @@ menu "LockMaxxing Configuration"
         string "Wi-Fi SSID"
         default "myssid"
         help
-            SSID da rede Wi-Fi à qual o ESP32 deve se conectar.
+            SSID of the Wi-Fi network the ESP32 should connect to.
 
     config LOCKMAXXING_WIFI_PASSWORD
         string "Wi-Fi Password"
         default "mypassword"
         help
-            Senha da rede Wi-Fi.
+            Password of the Wi-Fi network.
 
     config LOCKMAXXING_MQTT_USERNAME
-        string "MQTT Username (opcional)"
+        string "MQTT Username (optional)"
         default ""
         help
-            Usuário MQTT. Deixe em branco para conexão anônima.
+            MQTT username. Leave empty for an anonymous connection.
 
     config LOCKMAXXING_MQTT_PASSWORD
-        string "MQTT Password (opcional)"
+        string "MQTT Password (optional)"
         default ""
         help
-            Senha MQTT. Deixe em branco para conexão anônima.
+            MQTT password. Leave empty for an anonymous connection.
 
     config LOCKMAXXING_MQTT_CLIENT_ID
         string "MQTT Client ID"
         default "esp32-camera-01"
         help
-            Identificador único do cliente MQTT.
+            Unique MQTT client identifier.
 
     config LOCKMAXXING_CAPTURE_INTERVAL_MS
-        int "Intervalo entre capturas (ms)"
+        int "Capture interval (ms)"
         default 30000
         range 5000 3600000
         help
-            Tempo entre capturas automáticas em milissegundos.
+            Time between automatic captures, in milliseconds.
 
     config LOCKMAXXING_OTA_WARMUP_S
-        int "OTA warmup (segundos após boot)"
+        int "OTA warmup (seconds after boot)"
         default 300
         range 0 3600
         help
-            Tempo mínimo desde o boot para aceitar OTA via push.
-            Evita conflito com DHCP/TLS/slow-start durante inicialização.
-            0 desabilita a checagem.
+            Minimum time since boot required to accept OTA via push.
+            Avoids conflicts with DHCP/TLS/slow-start during boot.
+            0 disables the check.
 
     config LOCKMAXXING_OTA_PULL_ENDPOINT_ENABLE
-        bool "Habilitar endpoint /pull-ota (DEV/TEST ONLY)"
+        bool "Enable /pull-ota endpoint (DEV/TEST ONLY)"
         default y
         help
-            Adiciona POST /pull-ota ao servidor HTTPS local. Recebe
-            {"url":"...","sha256":"..."} e dispara OTA pull.
+            Adds POST /pull-ota to the local HTTPS server. Accepts
+            {"url":"...","sha256":"..."} and triggers a pull OTA.
 
-            ATENÇÃO: em produção, DESABILITE. Qualquer um na rede pode
-            enviar firmware com este endpoint ativo.
+            WARNING: in production, DISABLE this. Anyone on the network
+            can push firmware with this endpoint enabled.
 
     config LOCKMAXXING_OTA_PULL_USE_LOCAL_CERT
-        bool "Usar cert do serve para validar pull (DEV/TEST)"
+        bool "Use certs.h cert to validate pull (DEV/TEST)"
         default n
         help
-            Verifica o servidor de pull contra o cert embutido em certs.h
-            (o mesmo usado pelo tools/ota_test_server.py serve).
+            Verifies the pull server against the cert embedded in certs.h
+            (the same used by the tools/ota_test_server.py serve).
 
-            Use em bancada. Em produção, aponte o pull para um servidor
-            com cert de CA pública e desabilite esta opção.
+            Use on the bench. In production, point the pull to a server
+            with a public CA cert and disable this option.
 
     config LOCKMAXXING_FACTORY_BROKER_URI
-        string "URI do broker MQTT de fábrica"
+        string "Factory MQTT broker URI"
         default "mqtts://192.168.1.100:8883"
         help
-            Endereço do broker MQTT embutido no firmware de fábrica.
+            MQTT broker address embedded in the factory firmware.
 
-            Com TLS_MODE >= 1: mqtts://IP_OU_HOST:8883
-            Com TLS_MODE == 0: mqtt://IP:1883
+            With TLS_MODE >= 1: mqtts://IP_OR_HOST:8883
+            With TLS_MODE == 0: mqtt://IP:1883
 
-            O CN/SAN do server.crt deve bater com o host/IP desta URI.
+            The CN/SAN of server.crt must match the host/IP in this URI.
 
     config LOCKMAXXING_PROVISIONING_TIMEOUT_S
-        int "Timeout do modo provisionamento (segundos)"
+        int "Provisioning mode timeout (seconds)"
         default 600
         range 60 3600
         help
-            Tempo máximo que o portal de provisionamento fica aberto
-            antes de reiniciar automaticamente (evita placa exposta
-            em SoftAP por tempo indefinido).
+            Maximum time the provisioning portal stays open before
+            rebooting automatically (avoids leaving the board exposed
+            as a SoftAP indefinitely).
 
-            600 s (10 min) é o padrão. Após esse tempo sem configuração,
-            a placa reinicia e tenta novamente; se já estava configurada
-            em boot anterior, essa opção não se aplica.
+            600 s (10 min) is the default. After this time without
+            configuration, the board reboots and tries again; if it was
+            already configured on a previous boot, this option does not
+            apply.
 
     config LOCKMAXXING_PROVISIONING_AP_PASSWORD
-        string "Senha do SoftAP de provisionamento (deixe vazio p/ aberto)"
+        string "Provisioning SoftAP password (leave empty for open)"
         default ""
         help
-            Senha WPA2 do SoftAP "LockMaxxing-Setup". Se vazio, o SoftAP
-            fica aberto. Recomendado definir uma senha de 8+ caracteres
-            para evitar que vizinhos tentem reconfigurar a placa.
+            WPA2 password of the "LockMaxxing-Setup" SoftAP. If empty, the
+            SoftAP is open. It is recommended to set an 8+ character
+            password to prevent neighbors from reconfiguring the board.
 
     config LOCKMAXXING_PROVISIONING_RESTART_ON_FAIL
-        int "Reiniciar em modo portal após N falhas de Wi-Fi"
+        int "Reboot to portal after N Wi-Fi failures"
         default 3
         range 0 10
         help
-            Se o Wi-Fi falhar N vezes seguidas (tentativas de conexão
-            com credenciais salvas), a placa reinicia em modo portal.
+            If Wi-Fi fails N times in a row (connection attempts with
+            saved credentials), the board reboots into portal mode.
 
-            0 = nunca reinicia (placa pode ficar offline para sempre
-            se a rede sumir — só reconfigura com reset físico).
+            0 = never reboot (the board may stay offline forever if the
+            network disappears - only a physical reset can reconfigure).
 
-            3 é um equilíbrio: 3 falhas indicam que a senha mudou ou
-            a rede sumiu, e o usuário precisa reconfigurar.
+            3 is a good balance: 3 failures indicate that the password
+            changed or the network disappeared, and the user needs to
+            reconfigure.
 
     config LOCKMAXXING_FACTORY_RESET_HOLD_MS
-        int "Duração mínima do hold para reset de fábrica (ms)"
+        int "Minimum hold duration for factory reset (ms)"
         default 5000
         range 1000 30000
         help
-            Tempo que o usuário deve manter o botão BOOT pressionado
-            para acionar o reset de fábrica (apaga NVS e reinicia
-            em modo provisionamento).
+            Time the user must hold the BOOT button to trigger a factory
+            reset (erases NVS and reboots into provisioning mode).
 
-            5000 ms (5 s) é o padrão. Reduza para testes, aumente se
-            quiser proteção extra contra acidentes.
+            5000 ms (5 s) is the default. Lower for testing, raise for
+            extra protection against accidents.
 
     config LOCKMAXXING_ADMIN_TOKEN
-        string "Token do endpoint /admin/config (deixe vazio para desabilitar)"
+        string "Token for /admin/config (leave empty to disable)"
         default ""
         help
-            Segredo usado pelo endpoint POST /admin/config para reconfigurar
-            o broker e/ou Wi-Fi remotamente, sem reset de fábrica.
+            Secret used by POST /admin/config to reconfigure the broker
+            and/or Wi-Fi remotely, without a factory reset.
 
-            - Se VAZIO: o endpoint fica DESABILITADO (retorna 503).
-              Esse é o padrão seguro — você precisa ativá-lo explicitamente.
+            - If EMPTY: the endpoint is DISABLED (returns 503).
+              This is the safe default - you must enable it explicitly.
 
-            - Se preenchido: o cliente deve enviar o header
-                X-Admin-Token: <valor-do-token>
-              em todo POST /admin/config.
+            - If set: the client must send the header
+                X-Admin-Token: <token-value>
+              on every POST /admin/config.
 
-            Recomendação: use um token de 32+ caracteres aleatórios,
-            gerado com algo como "openssl rand -hex 16".
+            Recommendation: use a random token of 32+ characters,
+            generated with something like "openssl rand -hex 16".
 
     config LOCKMAXXING_RATE_LIMIT_MAX
-        int "Máximo de requisições POST por IP em uma janela"
+        int "Maximum POST requests per IP in a window"
         default 5
         range 1 100
         help
-            Número máximo de requisições POST (endpoints /update,
-            /pull-ota, /admin/config, /factory-reset) que um mesmo
-            IP pode fazer na janela de tempo abaixo.
+            Maximum number of POST requests (endpoints /update,
+            /pull-ota, /admin/config, /factory-reset) that a single IP
+            may make in the time window below.
 
-            Protege contra:
-              - Força bruta em /admin/config
-              - Spam em /update que consumiria flash
-              - Ataques DoS simples
+            Protects against:
+              - Brute force on /admin/config
+              - Spam on /update that would consume flash
+              - Simple DoS attacks
 
-            Para uso normal: 5 req/min é folgado.
-            Para testes automatizados frequentes: aumente para 20.
+            For normal use: 5 req/min is generous.
+            For frequent automated tests: increase to 20.
 
     config LOCKMAXXING_RATE_LIMIT_WINDOW_S
-        int "Janela do rate limit (segundos)"
+        int "Rate limit window (seconds)"
         default 60
         range 10 3600
         help
-            Janela de tempo (em segundos) na qual o limite acima se aplica.
+            Time window (in seconds) in which the limit above applies.
 
-            60 s (1 min) é o padrão. Janelas menores (10-30 s) são mais
-            agressivas; janelas maiores (300+) são mais permissivas.
+            60 s (1 min) is the default. Shorter windows (10-30 s) are
+            more aggressive; longer windows (300+) are more permissive.
 
     config LOCKMAXXING_LED_BRIGHTNESS
-        int "Brilho máximo do LED WS2812 (0-255)"
+        int "Maximum WS2812 LED brightness (0-255)"
         default 60
         range 0 255
         help
-            Escala global de brilho do LED de status.
+            Global brightness scale of the status LED.
 
-            O WS2812 onboard em 255 é ofuscante em ambiente interno.
-            60 (~24%) é confortável para indicar estado sem chamar
-            atenção demais. Aumente para demonstrações ao ar livre.
+            The onboard WS2812 at 255 is blinding indoors. 60 (~24%) is
+            comfortable for indicating state without drawing too much
+            attention. Raise for outdoor demonstrations.
 
-            0 desliga o LED completamente (útil para testes).
+            0 turns the LED off completely (useful for tests).
 
     config LOCKMAXXING_LED_ENABLED
-        bool "Habilitar LED de status"
+        bool "Enable status LED"
         default y
         help
-            Se desabilitado, o módulo led_status não é inicializado e
-            todos os GPIOs permanecem livres. Útil para builds de
-            produção sem LED, ou para isolar um problema no RMT.
+            If disabled, the led_status module is not initialized and all
+            GPIOs remain free. Useful for production builds without an
+            LED, or to isolate an RMT problem.
 
     config LOCKMAXXING_QUALITY_FILTER_ENABLED
-        bool "Habilitar filtro de qualidade"
+        bool "Enable quality filter"
         default y
         help
-            Analisa brilho e nitidez antes de enviar a imagem.
-            Imagens fora dos limites são rejeitadas (não enviadas ao servidor).
+            Analyzes brightness and sharpness before sending the image.
+            Out-of-range images are rejected (not sent to the server).
 
-            Reduz o tráfego MQTT em cenas inadequadas (muito escuras,
-            muito claras, desfocadas) sem sacrificar o que importa.
+            Reduces MQTT traffic on inadequate scenes (too dark, too
+            bright, blurry) without sacrificing what matters.
 
-            Com a câmera em grayscale, a análise opera sobre o canal Y
-            diretamente, sem conversão.
+            The analysis operates on the luma (Y) channel after decoding
+            the JPEG into RGB565 (see quality_filter.c for details).
 
     config LOCKMAXXING_QUALITY_MIN_BRIGHTNESS
-        int "Brilho mínimo aceitável (0-255)"
+        int "Minimum acceptable brightness (0-255)"
         default 30
         range 0 255
         help
-            Média de intensidade mínima (canal Y).
+            Minimum mean luma intensity (Y channel).
 
-            Imagens abaixo desse valor são rejeitadas como MUITO ESCURAS.
-            Padrão 30 rejeita apenas cenas quase pretas. Ajuste para 60-80
-            se sua cena típica tem iluminação controlada e você quer
-            rejeitar também sombras fortes.
+            Images below this value are rejected as TOO DARK. The
+            default (30) rejects only near-black scenes. Raise to 60-80
+            if your typical scene has controlled lighting and you want to
+            reject strong shadows as well.
 
     config LOCKMAXXING_QUALITY_MAX_BRIGHTNESS
-        int "Brilho máximo aceitável (0-255)"
+        int "Maximum acceptable brightness (0-255)"
         default 220
         range 0 255
         help
-            Média de intensidade máxima.
+            Maximum mean luma intensity.
 
-            Imagens acima são rejeitadas como MUITO CLARAS (superexpostas).
-            Padrão 240 rejeita apenas superexposição extrema. Ajuste para
-            200-210 se sua cena tem iluminação controlada.
+            Images above this value are rejected as TOO BRIGHT
+            (overexposed). The default (220) already rejects mild
+            overexposure; raise it toward 240 if you want to reject only
+            extreme cases, or lower it toward 200-210 for tightly
+            controlled scenes.
 
     config LOCKMAXXING_QUALITY_MIN_SHARPNESS
-        int "Nitidez mínima (variância do Laplaciano)"
+        int "Minimum sharpness (variance of the Laplacian)"
         default 250
         range 0 5000
         help
-            Variância do Laplaciano mínima. Quanto maior, mais nítida.
+            Minimum Laplacian variance. Higher means sharper.
 
-            A variância do Laplaciano depende MUITO da cena:
-              - Parede lisa sem textura: 5-20
-              - Cena com bordas suaves: 30-100
-              - Cena normal com bordas definidas: 100-500
-              - Cena de alto contraste: >500
+            Laplacian variance depends heavily on the scene:
+              - Smooth wall without texture: 5-20
+              - Scene with soft edges: 30-100
+              - Typical scene with defined edges: 100-500
+              - High-contrast scene: >500
 
-            Padrão 20 rejeita apenas imagens completamente desfocadas
-            ou sem conteúdo (lente coberta, parede lisa). Para exigir
-            mais nitidez, suba para 50-100.
+            The default (250) rejects clearly blurry images and scenes
+            with no meaningful content, while accepting typical scenes.
+            Lower it toward 50-100 if you see normal captures being
+            rejected; raise it if you want to require crisper images.
 
     config LOCKMAXXING_QUALITY_DEBUG_LOG
-        bool "Logar métricas de TODAS as imagens (para tuning)"
+        bool "Log metrics for EVERY image (for tuning)"
         default n
         help
-            Quando habilitado, loga brightness e sharpness de cada captura,
-            incluindo as aprovadas. Útil para calibrar os thresholds acima
-            com dados reais da sua cena.
+            When enabled, logs brightness and sharpness for every
+            capture, including accepted ones. Useful to calibrate the
+            thresholds above with real data from your scene.
 
-            Desabilite em produção (poluí o log).
+            Disable in production (pollutes the log).
 
     config LOCKMAXXING_FACTORY_HMAC_SECRET
-        string "HMAC secret de fábrica (hex, 64 chars; vazio = desabilita)"
+        string "Factory HMAC secret (hex, 64 chars; empty = disabled)"
         default ""
         help
-            Segredo HMAC-SHA256 para assinatura de imagens.
+            HMAC-SHA256 secret for image signing.
 
-            - Vazio: HMAC desabilitado (imagens enviadas sem assinatura).
-            - 64 chars hex: HMAC ativo, chave de 32 bytes.
+            - Empty: HMAC disabled (images sent unsigned).
+            - 64 hex chars: HMAC active, 32-byte key.
 
-            Gere com: openssl rand -hex 32
+            Generate with: openssl rand -hex 32
 
-            ATENÇÃO: preencha via menuconfig antes do flash. O segredo
-            vai para o binário (extraível com esptool). Para produção
-            real, provisione via /admin/config após o flash.
+            WARNING: fill via menuconfig before flashing. The secret goes
+            into the binary (extractable with esptool). For real
+            production, provision via /admin/config after flashing.
 
     config LOCKMAXXING_MQTT_TLS_MODE
-        int "Modo TLS do MQTT (0=off, 1=server, 2=mTLS)"
+        int "MQTT TLS mode (0=off, 1=server, 2=mTLS)"
         default 2
         range 0 2
         help
-            0 = mqtt:// sem TLS — APENAS para desenvolvimento em rede isolada.
-            1 = mqtts:// com verificação do certificado do broker (TLS simples).
-            2 = mqtts:// com verificação do broker + certificado de cliente (mTLS).
+            0 = mqtt:// without TLS - DEVELOPMENT ONLY on an isolated
+                network.
+            1 = mqtts:// with broker certificate verification (plain TLS).
+            2 = mqtts:// with broker verification + client certificate
+                (mTLS).
 
-            Os certificados vêm de tools/certs/, convertidos em arrays C
-            por tools/gen_mqtt_certs.sh durante o build. NÃO cole PEM aqui.
+            Certificates come from tools/certs/, converted to C arrays by
+            tools/gen_mqtt_certs.sh during the build. Do NOT paste PEM
+            here.
 
 endmenu

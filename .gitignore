@@ -1,12 +1,12 @@
 # =============================================================================
-# .gitignore — LockMaxxing ESP32-CAM
+# .gitignore - LockMaxxing ESP32-CAM
 # =============================================================================
-# Mantenha este arquivo enxuto e específico do projeto.
-# Artefatos gerados, credenciais e estados de máquina ficam de fora.
+# Keep this file lean and project-specific.
+# Generated artifacts, credentials, and machine state are kept out.
 # =============================================================================
 
-# ---------- Credenciais locais (NUNCA comitar) ----------
-# Certificado TLS auto-assinado (contém a CHAVE PRIVADA em plain text)
+# ---------- Local credentials (NEVER commit) ----------
+# Self-signed TLS certificate (contains the PRIVATE KEY in plaintext)
 main/certs.h
 *.pem
 *.key
@@ -14,7 +14,7 @@ main/certs.h
 *.p12
 *.der
 
-# Certificados TLS do MQTT (contêm chaves privadas)
+# MQTT TLS certificates (contain private keys)
 tools/certs/
 main/mqtt_certs.h
 
@@ -25,8 +25,9 @@ sdkconfig.old
 sdkconfig.orig
 compile_commands.json
 
-# Componentes baixados do Component Registry — re-baixados no build via
-# main/idf_component.yml. Não versione (é equivalente a node_modules).
+# Components downloaded from the Component Registry - re-downloaded at
+# build time via main/idf_component.yml. Do not version (it is the
+# equivalent of node_modules).
 managed_components/
 
 # ---------- IDE / editor ----------
@@ -35,8 +36,9 @@ managed_components/
 *.swp
 *.swo
 *~
-.history/           # extensão "Local History" do VSCode
-*.code-workspace    # específico de máquina
+# VSCode "Local History" extension
+.history/
+*.code-workspace    # machine-specific
 c_cpp_properties.json
 
 # ---------- Windows ----------
@@ -58,7 +60,7 @@ $RECYCLE.BIN/
 .directory
 .nfs*
 
-# ---------- Python (ferramentas de teste) ----------
+# ---------- Python (test tooling) ----------
 __pycache__/
 *.py[cod]
 *.pyo
@@ -70,33 +72,36 @@ env/
 .pytest_cache/
 .mypy_cache/
 
-# ---------- Host tests (artefatos gerados) ----------
+# ---------- Host tests (generated artifacts) ----------
 tools/host_tests/build/
 tools/host_tests/external/
 tools/.tmp_certs/
 
-# ---------- Runtime (saída dos scripts de teste) ----------
+# ---------- Runtime (test script output) ----------
 received_images/
 *.log
 mosquitto.log
 baixado.bin
 
-# ---------- Binários soltos na raiz (só segurança extra) ----------
-# Os .bin/.elf/.map reais ficam dentro de build/, já ignorado acima.
-# Estes padrões pegam qualquer cópia acidental para a raiz do projeto.
+# ---------- Loose binaries in the repo root (extra safety) ----------
+# The real .bin/.elf/.map files live inside build/, already ignored above.
+# These patterns catch any accidental copy into the project root.
 /*.bin
 /*.elf
 /*.map
 
 # ---------- Misc ----------
+# Also catches temporary files created by atomic writes in scripts
+# (e.g., certs.h.tmp.12345 from gen_cert.sh / gen_mqtt_certs.sh).
 *.tmp
+*.tmp.*
 *.bak
 *.orig
 graficos/
 
-# ---------- Ferramentas locais / caches ----------
+# ---------- Local tools / caches ----------
 .clangd
 .cache/
 
-# ---------- Logs de depuração ----------
+# ---------- Debug logs ----------
 *-trace.txt

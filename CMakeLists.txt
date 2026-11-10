@@ -1,32 +1,34 @@
 # =============================================================================
-# CMakeLists.txt — Arquivo raiz do projeto ESP-IDF
+# CMakeLists.txt - ESP-IDF project root file
 # =============================================================================
 #
-# Este arquivo é o PONTO DE ENTRADA do sistema de build.
-# Ele NÃO lista arquivos .c, NÃO define pinos, NÃO configura Wi-Fi.
-# Ele apenas:
-#   1. Exige uma versão mínima do CMake
-#   2. Importa o sistema de build do ESP-IDF
-#   3. Declara o nome do projeto
+# This file is the ENTRY POINT of the build system.
+# It does NOT list .c files, does NOT define pins, does NOT configure Wi-Fi.
+# It only:
+#   1. Requires a minimum CMake version
+#   2. Imports the ESP-IDF build system
+#   3. Declares the project name
 #
-# Tudo o mais (target esp32s3, PSRAM, componentes, partições) é configurado
-# em sdkconfig.defaults e sdkconfig, não aqui.
+# Everything else (target esp32s3, PSRAM, components, partitions) is
+# configured in sdkconfig.defaults and sdkconfig, not here.
 # =============================================================================
 
-# Versão mínima do CMake exigida pelo ESP-IDF v5.x.
-# Se seu CMake for mais antigo, o build falha com mensagem clara.
+# Minimum CMake version required by ESP-IDF v5.x.
+# If your CMake is older, the build fails with a clear message.
 cmake_minimum_required(VERSION 3.16)
 
-# Importa o "project.cmake" do ESP-IDF.
-# A variável de ambiente IDF_PATH é definida pela extensão do VS Code
-# ou pelo script export.sh / export.bat do ESP-IDF.
-# Esse include carrega:
-#   - a toolchain correta (xtensa-esp32s3-elf-gcc, se target = esp32s3)
-#   - o sistema de descoberta de componentes (main/, components/, managed_components/)
-#   - as regras para gerar bootloader, partition table e app .bin
+# Imports the ESP-IDF "project.cmake".
+# The IDF_PATH environment variable is set by the VS Code extension or by
+# the ESP-IDF export.sh / export.bat script.
+# This include loads:
+#   - the correct toolchain (xtensa-esp32s3-elf-gcc, if target = esp32s3)
+#   - the component discovery system (main/, components/,
+#     managed_components/)
+#   - the rules to generate the bootloader, partition table and app .bin
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
-# Declara o projeto. O nome "LockMaxxing" vira o nome do .bin final
-# (ex: build/LockMaxxing.bin) e do .elf de debug.
-# Não é o nome da pasta — pode ser diferente, mas manter igual é mais limpo.
+# Declares the project. The name "LockMaxxing" becomes the name of the
+# final .bin (e.g., build/LockMaxxing.bin) and of the debug .elf.
+# It is not the folder name - it can be different, but keeping them equal
+# is cleaner.
 project(LockMaxxing)

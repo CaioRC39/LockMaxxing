@@ -1,255 +1,313 @@
 # =============================================================================
-# sdkconfig.defaults — Configurações padrão do projeto
+# sdkconfig.defaults - Project default configuration
 # =============================================================================
 #
-# Este arquivo é lido pelo ESP-IDF quando o sdkconfig ainda não existe.
-# Ele define o "DNA" do firmware: target, memória, frequência, watchdog.
+# This file is read by ESP-IDF when sdkconfig does not exist yet.
+# It defines the "DNA" of the firmware: target, memory, frequency, watchdog.
 #
-# Para regenerar o sdkconfig a partir deste arquivo:
+# To regenerate sdkconfig from this file:
 #   rm sdkconfig
 #   idf.py build
 #
-# Ou, para aplicar mudanças sem apagar tudo:
+# Or, to apply changes without erasing everything:
 #   idf.py reconfigure
 #
-# Depois de rodar o build, se quiser ajustar algo pontualmente, use:
+# After running the build, to fine-tune individual settings, use:
 #   idf.py menuconfig
 # =============================================================================
 
 # -----------------------------------------------------------------------------
-# TARGET — Para qual chip vamos compilar
+# TARGET - Which chip to build for
 # -----------------------------------------------------------------------------
-# esp32s3 = ESP32-S3. Isso muda a toolchain (xtensa-esp32s3-elf-gcc),
-# o bootloader, os drivers internos e a forma como a PSRAM é acessada.
-# Se você trocar para outra placa (ex: ESP32 clássico), mude aqui e rode
-# "idf.py set-target esp32" para limpar o build antigo.
+# esp32s3 = ESP32-S3. This changes the toolchain (xtensa-esp32s3-elf-gcc),
+# the bootloader, internal drivers, and how PSRAM is accessed.
+# If you switch to another board (e.g., classic ESP32), change this and run
+# "idf.py set-target esp32" to clean the old build.
 CONFIG_IDF_TARGET="esp32s3"
 
 # -----------------------------------------------------------------------------
-# FLASH — Tamanho e modo
+# FLASH - Size and mode
 # -----------------------------------------------------------------------------
-# A N16R8 tem 16 MB de flash. Se deixarmos o padrão (2 MB), o linker
-# reclama que o app não cabe. 16MB é o valor correto.
+# The N16R8 has 16 MB of flash. If we kept the default (2 MB), the linker
+# would complain that the app does not fit. 16 MB is the correct value.
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
 
-# Modo QIO (Quad I/O) — usa 4 linhas de dados para falar com a flash.
-# É o modo mais rápido e o padrão das placas N16R8.
+# QIO (Quad I/O) mode - uses 4 data lines to talk to flash.
+# It is the fastest mode and the default for N16R8 boards.
 CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
 CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
 
 # -----------------------------------------------------------------------------
-# PSRAM — Memória externa (8 MB na N16R8)
+# PSRAM - External memory (8 MB on the N16R8)
 # -----------------------------------------------------------------------------
-# Sem PSRAM, a câmera não consegue alocar framebuffers em SVGA.
-# A PSRAM do ESP32-S3 N16R8 é do tipo OCTAL (8 linhas de dados).
+# Without PSRAM, the camera cannot allocate SVGA framebuffers.
+# The PSRAM on the ESP32-S3 N16R8 is OCTAL (8 data lines).
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_TYPE_AUTO=y
 CONFIG_SPIRAM_SPEED_80M=y
 
-# Permite que malloc() use PSRAM automaticamente quando o heap interno
-# estiver cheio. Sem isso, só alocações explícitas com heap_caps_malloc
-# vão para a PSRAM.
+# Lets malloc() use PSRAM automatically when the internal heap is full.
+# Without this, only explicit allocations via heap_caps_malloc go to PSRAM.
 CONFIG_SPIRAM_USE_MALLOC=y
 CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384
 CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=32768
 
-# Habilita o comando "heap_caps" para debug (útil durante desenvolvimento).
+# Enables the "heap_caps" command for debug (useful during development).
 #CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 
 # -----------------------------------------------------------------------------
-# CPU — Frequência e cache
+# CPU - Frequency and cache
 # -----------------------------------------------------------------------------
-# 240 MHz é a frequência máxima do ESP32-S3. Quanto maior, mais rápido
-# o processamento de JPEG e a criptografia do Wi-Fi.
+# 240 MHz is the maximum frequency of the ESP32-S3. Higher = faster JPEG
+# processing and Wi-Fi cryptography.
 #CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 #CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ=240
+#
+# Current selection: 160 MHz. This lowers power and heat, at the cost of
+# slower JPEG encoding and capture latency. If capture latency becomes a
+# problem, uncomment the two 240 MHz lines above and comment the two 160
+# MHz lines below.
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_160=y
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ=160
 
-# Cache de dados de 64 KB (máximo). Ajuda muito com processamento de imagem.
+# 64 KB data cache (maximum). Helps a lot with image processing.
 CONFIG_ESP32S3_DATA_CACHE_64KB=y
 CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
 
 # -----------------------------------------------------------------------------
-# FREERTOS — Tick rate e comportamento
+# FREERTOS - Tick rate and behavior
 # -----------------------------------------------------------------------------
-# 1000 Hz = 1 tick por milissegundo. Isso permite delays precisos de 1 ms,
-# útil para o servo (que precisa de pulsos de 1-2 ms) e para timeouts finos.
+# 1000 Hz = 1 tick per millisecond. This allows precise 1 ms delays,
+# useful for the servo (which needs 1-2 ms pulses) and for fine timeouts.
 CONFIG_FREERTOS_HZ=1000
 
-# Habilita checagem de stack overflow (panic se uma task estourar a stack).
-# Ótimo para aprender — se você errar o tamanho de stack, o firmware avisa.
+# Enables stack overflow checking (panic if a task blows its stack).
+# Great for learning - if you get the stack size wrong, the firmware warns.
 CONFIG_FREERTOS_CHECK_STACKOVERFLOW_CANARY=y
 
-# Habilita estatísticas de runtime — permite ver quanto tempo cada task
-# gastou de CPU com vTaskGetRunTimeStats().
+# Enables runtime statistics - lets you see how much CPU time each task
+# used via vTaskGetRunTimeStats().
 CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
 
-# Uso de múltiplos cores (o S3 é dual-core). Necessário para espalhar
-# as tasks entre Core 0 e Core 1.
+# Multi-core support (the S3 is dual-core). Required to spread tasks
+# across Core 0 and Core 1.
 CONFIG_FREERTOS_UNICORE=n
 
 # -----------------------------------------------------------------------------
-# WATCHDOG — Proteção contra travamentos
+# WATCHDOG - Protection against hangs
 # -----------------------------------------------------------------------------
-# O Task Watchdog monitora as tasks registradas. Se uma task ficar muito
-# tempo sem "alimentar" o watchdog, o ESP32 reinicia. Isso evita que um
-# bug trave a placa para sempre.
+# The Task Watchdog monitors registered tasks. If a task goes too long
+# without "feeding" the watchdog, the ESP32 reboots. This avoids a bug
+# freezing the board forever.
 CONFIG_ESP_TASK_WDT_EN=y
 CONFIG_ESP_TASK_WDT_INIT=y
 CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
 
-# Não queremos que o watchdog reinicie durante o debug. Em produção, deixe
-# como está (y). Durante desenvolvimento, você pode desabilitar via menuconfig.
+# Whether the watchdog triggers a panic (and reboot) on timeout.
+#
+# NOTE: CONFIG_ESP_TASK_WDT_PANIC=y ALWAYS reboots on timeout - it is the
+# production-safe choice, not a debug-only setting. To disable the reboot
+# during development (e.g., to attach a debugger to a live CPU), set
+# CONFIG_ESP_TASK_WDT_PANIC=n; the WDT will log a warning instead of
+# panicking.
 CONFIG_ESP_TASK_WDT_PANIC=y
 
-# O IDLE task do FreeRTOS pode ficar bloqueado em delay — isso é normal.
-# Se for monitorado, o watchdog dispara injustamente. Desabilitamos.
+# The FreeRTOS IDLE task may block in delay - that is normal. If it is
+# monitored, the watchdog fires unfairly. We disable it.
 CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=n
 CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=n
 
-# Interrupt watchdog — timer de proteção contra travamento de ISRs.
-# 800 ms dá folga para operações de flash/OTA que mascaram interrupções
-# por dezenas de ms. Mantemos explícito para evitar a mensagem do Kconfig.
+# Interrupt watchdog - protection timer against ISR hangs.
+# 800 ms gives headroom for flash/OTA operations that mask interrupts
+# for tens of ms. Kept explicit to avoid the Kconfig message.
 CONFIG_ESP_INT_WDT=y
 CONFIG_ESP_INT_WDT_TIMEOUT_MS=800
 
 # -----------------------------------------------------------------------------
-# LOG — Nível de verbosidade
+# LOG - Verbosity level
 # -----------------------------------------------------------------------------
-# INFO é o padrão. DEBUG mostra mais detalhes (bom para aprender, ruim para
-# produção — gera muito tráfego na UART e deixa o sistema mais lento).
+# INFO is the default. DEBUG shows more details (good for learning, bad for
+# production - it generates a lot of UART traffic and slows the system).
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 CONFIG_LOG_DEFAULT_LEVEL=3
 
-# Permite que cada módulo sobrescreva o nível global em runtime.
+# Allows each module to override the global level at runtime.
 CONFIG_LOG_MAXIMUM_LEVEL_DEBUG=y
 CONFIG_LOG_MAXIMUM_LEVEL=4
 
 # -----------------------------------------------------------------------------
-# Wi-Fi — Configurações de conexão
+# Wi-Fi - Connection settings
 # -----------------------------------------------------------------------------
-# Salva credenciais Wi-Fi na NVS (memória não-volátil). Assim a reconexão
-# após reboot é instantânea.
+# Lets the Wi-Fi driver store its own NVS data (RF calibration, etc.).
+# NOTE: user credentials (SSID/password) are stored separately by
+# app_config.c in the same NVS partition, but under a different namespace.
+# This option does not control the storage of user credentials.
 CONFIG_ESP_WIFI_NVS_ENABLED=y
 
-# Habilita o modo station (cliente).
+# Enables SoftAP mode, required by the provisioning portal
+# (wifi_provisioning.c). It does NOT affect station (STA) mode - STA is
+# always available on ESP32.
 CONFIG_ESP_WIFI_SOFTAP_SUPPORT=y
 
-# Reduz o consumo de RAM do Wi-Fi (menos buffers). Bom quando temos PSRAM.
+# Reduces Wi-Fi RAM usage (fewer buffers). Good when we have PSRAM.
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=10
 CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=32
 CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=32
 
-# Habilita AMSDU (agregação de pacotes) — melhora throughput.
+# Enables AMSDU (packet aggregation) - improves throughput.
 CONFIG_ESP_WIFI_AMPDU_RX_ENABLED=y
 CONFIG_ESP_WIFI_AMPDU_TX_ENABLED=y
 
 # -----------------------------------------------------------------------------
-# LWIP — Stack TCP/IP
+# LWIP - TCP/IP stack
 # -----------------------------------------------------------------------------
-# Aumenta o número máximo de sockets abertos. Precisamos de pelo menos:
-#   - 1 para MQTT
-#   - 1 para DNS
-#   - alguns de reserva
+# Increases the maximum number of open sockets. We need at least:
+#   - 1 for MQTT
+#   - 1 for DNS
+#   - a few spare
 CONFIG_LWIP_MAX_SOCKETS=10
 
-# Aumenta o buffer de recepção TCP. Chunks de 2 KB precisam de buffer
-# confortável para não causar fragmentação de pacotes.
+# Increases the TCP receive buffer. 2 KB chunks need a comfortable buffer
+# to avoid packet fragmentation.
 CONFIG_LWIP_TCP_RECVMBOX_SIZE=32
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=5744
 CONFIG_LWIP_TCP_WND_DEFAULT=5744
 
 # -----------------------------------------------------------------------------
-# MQTT — Buffer do cliente
+# MQTT - Client buffer
 # -----------------------------------------------------------------------------
-# O buffer de envio precisa caber: chunk (2048) + header (8) + tópico (30)
-# + overhead MQTT (~10). Total: ~2100 bytes. Deixamos 4096 para folga.
+# The send buffer must fit: chunk (2048) + header (8) + topic (30)
+# + MQTT overhead (~10). Total: ~2100 bytes. We leave 4096 for slack.
 CONFIG_MQTT_BUFFER_SIZE=4096
 
-# Habilita suporte a transporte sobre TCP (o padrão).
+# Enables transport over TCP (the default).
 CONFIG_MQTT_TRANSPORT_SSL=y
-# TLS do MQTT: verifica certificado do broker e apresenta certificado de cliente (mTLS)
+# MQTT TLS: verifies the broker certificate and presents a client
+# certificate (mTLS).
 CONFIG_ESP_TLS_INSECURE=n
 CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY=n
 CONFIG_MQTT_TRANSPORT_WEBSOCKET=n
 
 # -----------------------------------------------------------------------------
-# PARTITION TABLE — Tabela customizada para OTA (A/B)
+# PARTITION TABLE - Custom table for A/B OTA
 # -----------------------------------------------------------------------------
-# "two_ota" cria duas partições de app (ota_0, ota_1) e uma partição otadata
-# para o bootloader alternar entre elas.
+# "two_ota" creates two app partitions (ota_0, ota_1) and an otadata
+# partition so the bootloader can switch between them.
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 
 # -----------------------------------------------------------------------------
-# COMPILER — Otimizações
+# COMPILER - Optimizations
 # -----------------------------------------------------------------------------
-# -Og é um bom equilíbrio: otimiza sem tornar o debug impossível.
-# Para produção, use -O2 (CONFIG_COMPILER_OPTIMIZATION_PERF=y).
+# -Og is a good balance: optimizes without making debugging impossible.
+# For production, use -O2 (CONFIG_COMPILER_OPTIMIZATION_PERF=y).
 CONFIG_COMPILER_OPTIMIZATION_DEFAULT=y
 CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_ENABLE=y
 
 # -----------------------------------------------------------------------------
-# FREERTOS TIMERS — Para timeouts precisos
+# FREERTOS TIMERS - For precise timeouts
 # -----------------------------------------------------------------------------
-# Software timers do FreeRTOS com stack de 3 KB.
+# FreeRTOS software timers with a 3 KB stack.
 CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH=3072
 CONFIG_FREERTOS_TIMER_QUEUE_LENGTH=10
 
 # -----------------------------------------------------------------------------
-# NVS — Para armazenar credenciais Wi-Fi e configurações persistentes
+# NVS - For storing Wi-Fi credentials and persistent settings
 # -----------------------------------------------------------------------------
 CONFIG_NVS_ENCRYPTION=n
 
 # -----------------------------------------------------------------------------
-# UART — Console de logs
+# UART - Log console
 # -----------------------------------------------------------------------------
-# 115200 baud é o padrão. Não mude a menos que tenha motivo.
+# 115200 baud is the default. Do not change it unless you have a reason.
 CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200
 CONFIG_ESP_CONSOLE_UART_NUM=0
 
 # -----------------------------------------------------------------------------
-# DEBUG — Desabilitar coisas que atrapalham em produção
+# DEBUG - Disable things that get in the way in production
 # -----------------------------------------------------------------------------
-# Desabilita o reset automático ao conectar no monitor serial.
-# Sem isso, toda vez que você abrir "idf.py monitor" a placa reinicia.
+# Selects the default UART console output.
+#
+# NOTE: this option does NOT control the automatic reset when connecting
+# to the serial monitor. That behavior is managed by esptool/monitor
+# configuration (e.g., CONFIG_ESPTOOLPY_MONITOR_BAUD and the --no-reset
+# flag of `idf.py monitor`), not by this symbol.
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
 
-# Habilita backtrace em panics — facilita muito o debug de crashes.
+# Enables backtrace in panics - makes debugging crashes much easier.
+#
+# NOTE: CONFIG_ESP_SYSTEM_PANIC_PRINT_HALT means "print the backtrace,
+# then HALT" (do not reboot). PRINT_REBOOT would print the backtrace and
+# then reboot. For a device that must recover remotely (which is the
+# whole point of the WDT), PRINT_HALT is a poor choice: a halted CPU is
+# not recoverable by the WDT. The backtrace is printed in either mode.
 CONFIG_ESP_SYSTEM_PANIC_PRINT_HALT=y
 CONFIG_ESP_SYSTEM_PANIC_GDBSTUB=n
 
 # -----------------------------------------------------------------------------
-# OTA — Atualizações de firmware
+# OTA - Firmware updates
 # -----------------------------------------------------------------------------
-# Habilita o componente esp_https_ota e o processo de atualização.
+# The two symbols below control whether plain HTTP (no TLS) is accepted
+# by the OTA update path.
+#
+# NOTE: they are inconsistent as currently set:
+#   - CONFIG_OTA_ALLOW_HTTP=n            (legacy esp_ota: HTTPS only)
+#   - CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP=y  (new esp_https_ota: HTTP allowed)
+# If you want HTTPS-only on both paths, set both to n. If you want HTTP
+# allowed on both, set both to y.
+#
+# NOTE 2: ota_client.c uses esp_http_client + esp_ota_write directly, so
+# it bypasses both symbols - it accepts whatever URL scheme the caller
+# supplies. The real control is on the URL passed to
+# ota_https_update_start().
 CONFIG_OTA_ALLOW_HTTP=n
 CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP=y
 
 # -----------------------------------------------------------------------------
-# OTA — Servidor HTTPS local (push)
+# OTA - Local HTTPS server (push)
 # -----------------------------------------------------------------------------
-# Habilita o servidor HTTP com suporte a TLS (usado pelo endpoint local).
+# Enables the HTTP server with TLS support (used by the local endpoint in
+# ota_server.c).
 CONFIG_ESP_HTTPS_SERVER_ENABLE=y
 
 # -----------------------------------------------------------------------------
-# ROLLBACK — Reversão automática em caso de falha
+# ROLLBACK - Automatic revert on failure
 # -----------------------------------------------------------------------------
-# Habilita a funcionalidade de rollback no bootloader.
+# Enables rollback in the bootloader.
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
-# Define o modo de confirmação como "automático no boot" (padrão em versões novas).
-# Se o firmware não chamar esp_ota_mark_app_valid_cancel_rollback(), o
-# bootloader pode considerar a imagem como não confirmada e reverter.
+# The two symbols below control rollback confirmation behavior. With
+# ROLLBACK_ENABLE, a new image boots in ESP_OTA_IMG_PENDING_VERIFY state
+# and must call esp_ota_mark_app_valid_cancel_rollback() (or be marked
+# valid automatically on startup, depending on the CONFIRM_ON_STARTUP
+# setting below).
+#
+# NOTE: CONFIRM_ON_STARTUP (verify this symbol exists in your IDF version;
+# in some 5.x/6.x it is not available). If present and set to y, the
+# image is marked valid automatically at first boot, and rollback only
+# triggers on a crash before that.
 CONFIG_BOOTLOADER_APP_ROLLBACK_CONFIRM_ON_STARTUP=y
 
 # -----------------------------------------------------------------------------
-# FORMATAÇÃO DE STRINGS
+# STRING FORMATTING
 # -----------------------------------------------------------------------------
-# Como não são usados float, é possível remover o uso de certas funções
-# evitando com que haja um consumo muito alto de processamento e
-# armazenamento desnecessário.
+# Nano format reduces flash usage by dropping 64-bit and floating-point
+# support from newlib's printf/scanf family.
+#
+# WARNING: THIS BREAKS THE FIRMWARE'S LOG OUTPUT.
+#
+# The firmware uses:
+#   - %.1f in factory_reset_button.c ("active after %.1f s of boot")
+#   - %.1f in quality_filter.c (brightness/sharpness logs)
+#   - %lld in ota_server.c (uptime, warmup JSON response)
+#
+# With CONFIG_NEWLIB_NANO_FORMAT=y, all of the above print garbage
+# instead of numbers.
+#
+# The original comment claimed "no floats are used" - that is factually
+# false (see files above). The recommended fix (in the correction plan)
+# is to set this to n. The flash cost is ~30-40 KB, negligible on a
+# 16 MB device with OTA partitions.
 CONFIG_NEWLIB_NANO_FORMAT=y

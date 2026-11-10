@@ -1,0 +1,87 @@
+# =============================================================================
+# .github/workflows/host-tests.yml - CI for host tests and .gitignore sanity
+# =============================================================================
+#
+# Runs on every push and PR:
+#   1. Linux  - compiles and runs tools/host_tests/run_all.sh
+#   2. Windows - compiles and runs tools/host_tests/run_all.ps1 (best effort)
+#   3. Sanity - verifies that sensitive paths are actually ignored by .gitignore
+#
+# The Linux job is the gate. Windows is best-effort (MinGW install may break
+# in future GitHub runner images; see the `continue-on-error` note).
+# =============================================================================
+
+name: Host tests
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["**"]
+  workflow_dispatch:
+
+jobs:
+
+  linux:
+    name: Linux (GCC)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential
+
+      - name: Run host tests
+        working-directory: tools/host_tests
+        run: bash run_all.sh
+
+  windows:
+    name: Windows (MinGW-w64 GCC, best effort)
+    runs-on: windows-latest
+    continue-on-error: true   # do not block PRs on Windows-specific quirks
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 GCC
+        shell: pwsh
+        run: choco install mingw --no-progress -y
+
+      - name: Verify GCC
+        shell: pwsh
+        run: gcc --version
+
+      - name: Run host tests
+        working-directory: tools/host_tests
+        shell: pwsh
+        run: ./run_all.ps1
+
+  gitignore:
+    name: .gitignore sanity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sensitive paths must be ignored
+        run: |
+          set -euo pipefail
+
+          # Create the paths so git check-ignore can evaluate them even on a
+          # fresh checkout (git check-ignore also works on non-existent paths,
+          # but creating them removes any ambiguity).
+          mkdir -p main tools/certs build
+          touch main/certs.h main/mqtt_certs.h tools/certs/ca.crt build/fw.bin sdkconfig
+
+          fail=0
+          for p in main/certs.h main/mqtt_certs.h tools/certs/ca.crt build/fw.bin sdkconfig; do
+            if git check-ignore -q "$p"; then
+              echo "OK  $p is ignored"
+            else
+              echo "::error::$p is NOT ignored"
+              fail=1
+            fi
+          done
+
+          # Clean up the files we created so subsequent steps are not affected
+          rm -f main/certs.h main/mqtt_certs.h tools/certs/ca.crt build/fw.bin sdkconfig
+
+          exit $fail

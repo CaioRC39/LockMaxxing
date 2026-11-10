@@ -1,5 +1,5 @@
 /* =============================================================================
- * tools/host_tests/mocks/esp_log.h — Mock de esp_log.h (imprime no terminal)
+ * tools/host_tests/mocks/esp_log.h - Mock de esp_log.h (imprime no terminal)
  * ============================================================================= */
 
 #ifndef ESP_LOG_H_MOCK

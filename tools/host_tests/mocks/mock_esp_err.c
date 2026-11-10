@@ -1,5 +1,5 @@
 /* =============================================================================
- * tools/host_tests/mocks/mock_esp_err.c — Implementação de esp_err_to_name
+ * tools/host_tests/mocks/mock_esp_err.c - Implementação de esp_err_to_name
  * ========================================================================== */
 
 #include "esp_err.h"

@@ -1,57 +1,59 @@
 #!/usr/bin/env bash
 # =============================================================================
-# tools/gen_cert.sh — Gerador de certificado TLS auto-assinado para o servidor
-#                     HTTPS local de OTA (main/ota_server.c).
+# tools/gen_cert.sh - Self-signed TLS certificate generator for the local
+#                     OTA HTTPS server (main/ota_server.c).
 # =============================================================================
 #
-# Uso:
-#   ./tools/gen_cert.sh            # gera main/certs.h se não existir
-#   ./tools/gen_cert.sh --force    # regenera main/certs.h mesmo se existir
+# Usage:
+#   ./tools/gen_cert.sh            # generates main/certs.h if missing
+#   ./tools/gen_cert.sh --force    # regenerates main/certs.h even if present
 #
-# Pré-requisitos:
+# Prerequisites:
 #   - bash 4+
-#   - openssl 1.1.1+ (presente por padrão em Linux/macOS; no Windows, use
-#     Git Bash, WSL ou instale via "winget install ShiningLight.OpenSSL")
+#   - openssl 1.1.1+ (present by default on Linux/macOS; on Windows, use
+#     Git Bash, WSL, or install via "winget install ShiningLight.OpenSSL")
 #
-# O arquivo gerado, main/certs.h, contém:
+# The generated file, main/certs.h, contains:
 #   static const char     SERVER_CERT_PEM[];
 #   static const unsigned SERVER_CERT_PEM_LEN;
 #   static const char     SERVER_KEY_PEM[];
 #   static const unsigned SERVER_KEY_PEM_LEN;
 #
-# O certificado é auto-assinado, válido por 10 anos, com CN configurável
-# abaixo. Clientes precisam aceitar auto-assinado:
+# The certificate is self-signed, valid for 10 years, with a configurable
+# CN below. Clients must accept the self-signed cert:
 #   curl  -k  https://<ip>:8443/status
-#   python com ssl._create_unverified_context() ou carregando o cert
+#   python with ssl._create_unverified_context() or by loading the cert
 #
-# NÃO VERSIONE main/certs.h no Git. Adicione ao .gitignore.
+# DO NOT COMMIT main/certs.h. Add it to .gitignore.
 # =============================================================================
 
 set -euo pipefail
 
 # -----------------------------------------------------------------------------
-# Configurações — edite aqui se quiser outro CN/SAN/validade
+# Configuration - edit here if you want a different CN/SAN/validity
 # -----------------------------------------------------------------------------
 
-# Common Name do certificado. Não precisa ser resolvível em DNS — é
-# apenas um identificador. O servidor escuta por IP.
+# Common Name of the certificate. Does not need to resolve in DNS - it is
+# just an identifier. The server listens by IP.
 CN_NAME="esp32-camera.local"
 
-# Subject Alternative Names. Inclua localhost e o IP que a placa costuma
-# receber na sua rede local (opcional, mas evita warnings em clientes modernos).
-# Para descobrir o IP da placa após conectar, veja o log do monitor serial.
+# Subject Alternative Names. Include localhost and the IP the board usually
+# gets on your local network (optional, but avoids warnings in modern
+# clients). To discover the board IP after connecting, check the serial
+# monitor log.
 SAN_LIST="DNS:esp32-camera.local,DNS:localhost,IP:127.0.0.1"
 
-# Validade em dias. 3650 = 10 anos. Ajuste se o firmware ficar em produção
-# por mais tempo (improvável para bancada).
+# Validity in days. 3650 = 10 years. Adjust if the firmware stays in
+# production for longer (unlikely on the bench).
 VALIDITY_DAYS=3650
 
-# Tamanho da chave RSA. 2048 é o mínimo aceitável hoje e o mais rápido no
-# handshake; o ESP32-S3 tem aceleração de RSA, então não é gargalo.
+# RSA key size. 2048 is the minimum acceptable today and the fastest in
+# the handshake; the ESP32-S3 has RSA acceleration, so it is not a
+# bottleneck.
 RSA_BITS=2048
 
 # -----------------------------------------------------------------------------
-# Resolve caminhos
+# Resolve paths
 # -----------------------------------------------------------------------------
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -59,7 +61,7 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 OUTPUT_FILE="$PROJECT_ROOT/main/certs.h"
 
 # -----------------------------------------------------------------------------
-# Parse de argumentos
+# Argument parsing
 # -----------------------------------------------------------------------------
 
 FORCE=false
@@ -67,34 +69,34 @@ for arg in "$@"; do
     case "$arg" in
         --force|-f) FORCE=true ;;
         --help|-h)
-            echo "Uso: $0 [--force]"
-            echo "  --force, -f   Regenera main/certs.h mesmo se já existir"
+            echo "Usage: $0 [--force]"
+            echo "  --force, -f   Regenerate main/certs.h even if it exists"
             exit 0
             ;;
         *)
-            echo "Argumento desconhecido: $arg" >&2
-            echo "Use --help para ver as opções." >&2
+            echo "Unknown argument: $arg" >&2
+            echo "Use --help to see the options." >&2
             exit 1
             ;;
     esac
 done
 
 # -----------------------------------------------------------------------------
-# Idempotência: pula se certs.h já existe (a menos que --force)
+# Idempotency: skip if certs.h already exists (unless --force)
 # -----------------------------------------------------------------------------
 
 if [ -f "$OUTPUT_FILE" ] && [ "$FORCE" = false ]; then
-    echo "[gen_cert] $OUTPUT_FILE já existe — pulando (use --force para regenerar)"
+    echo "[gen_cert] $OUTPUT_FILE already exists - skipping (use --force to regenerate)"
     exit 0
 fi
 
 # -----------------------------------------------------------------------------
-# Verificações de ambiente
+# Environment checks
 # -----------------------------------------------------------------------------
 
 if ! command -v openssl >/dev/null 2>&1; then
-    echo "[gen_cert] ERRO: openssl não encontrado no PATH." >&2
-    echo "[gen_cert] Instale com:" >&2
+    echo "[gen_cert] ERROR: openssl not found in PATH." >&2
+    echo "[gen_cert] Install with:" >&2
     echo "[gen_cert]   Debian/Ubuntu:  sudo apt install openssl" >&2
     echo "[gen_cert]   Fedora:         sudo dnf install openssl" >&2
     echo "[gen_cert]   macOS:          brew install openssl" >&2
@@ -105,94 +107,113 @@ fi
 mkdir -p "$(dirname "$OUTPUT_FILE")"
 
 # -----------------------------------------------------------------------------
-# Gera certificado e chave em diretório temporário
+# Generate certificate and key in a temporary directory
 # -----------------------------------------------------------------------------
 
-TMPDIR="$(mktemp -d)"
-# Garante limpeza mesmo em caso de erro (set -e aborta no primeiro erro).
-trap 'rm -rf "$TMPDIR"' EXIT
+WORK_DIR="$(mktemp -d)"
+# Ensures cleanup even on error (set -e aborts on the first error).
+trap 'rm -rf "$WORK_DIR"' EXIT
 
-CERT_PEM="$TMPDIR/cert.pem"
-KEY_PEM="$TMPDIR/key.pem"
+CERT_PEM="$WORK_DIR/cert.pem"
+KEY_PEM="$WORK_DIR/key.pem"
+OPENSSL_ERR="$WORK_DIR/openssl-req.err"
 
-echo "[gen_cert] Gerando certificado auto-assinado (RSA-$RSA_BITS, $VALIDITY_DAYS dias)"
+echo "[gen_cert] Generating self-signed certificate (RSA-$RSA_BITS, $VALIDITY_DAYS days)"
 echo "[gen_cert] CN=$CN_NAME"
 echo "[gen_cert] SAN=$SAN_LIST"
 
-# -x509           emite certificado auto-assinado (não é CSR)
-# -newkey rsa:N   gera chave RSA de N bits
-# -nodes          NÃO criptografa a chave com passphrase (o firmware não
-#                 tem como digitar passphrase no boot)
-# -keyout         arquivo da chave privada (PEM)
-# -out            arquivo do certificado (PEM)
-# -days           validade em dias
-# -subj           subject (CN etc.) sem prompt interativo
-# -addext         SAN (necessário em clientes modernos, mesmo com -k)
-MSYS2_ARG_CONV_EXCL='/C=' openssl req -x509 \
-    -newkey "rsa:$RSA_BITS" \
-    -nodes \
-    -keyout "$KEY_PEM" \
-    -out "$CERT_PEM" \
-    -days "$VALIDITY_DAYS" \
-    -subj "/C=BR/O=ESP32-Camera-MQTT/OU=OTA/CN=$CN_NAME" \
-    -addext "subjectAltName=$SAN_LIST" \
-    2>/dev/null
+# -x509           emits a self-signed certificate (not a CSR)
+# -newkey rsa:N   generates an N-bit RSA key
+# -nodes          does NOT encrypt the key with a passphrase (the firmware
+#                 cannot type a passphrase at boot)
+# -keyout         private key file (PEM)
+# -out            certificate file (PEM)
+# -days           validity in days
+# -subj           subject (CN etc.) without an interactive prompt
+# -addext         SAN (required by modern clients, even with -k)
+#
+# stderr is captured to OPENSSL_ERR so it can be printed on failure without
+# leaking the "Generating a RSA private key" progress dots on success.
+if ! MSYS2_ARG_CONV_EXCL='/C=' openssl req -x509 \
+        -newkey "rsa:$RSA_BITS" \
+        -nodes \
+        -keyout "$KEY_PEM" \
+        -out "$CERT_PEM" \
+        -days "$VALIDITY_DAYS" \
+        -subj "/C=BR/O=ESP32-Camera-MQTT/OU=OTA/CN=$CN_NAME" \
+        -addext "subjectAltName=$SAN_LIST" \
+        2>"$OPENSSL_ERR"; then
+    echo "[gen_cert] ERROR: openssl req failed." >&2
+    echo "[gen_cert] openssl output:" >&2
+    sed 's/^/[gen_cert]   /' "$OPENSSL_ERR" >&2 || true
+    exit 1
+fi
 
 # -----------------------------------------------------------------------------
-# Sanidade: verifica que o PEM é válido antes de embutir
+# Sanity check: verify the generated PEM is valid before embedding
 # -----------------------------------------------------------------------------
 
 if ! openssl x509 -in "$CERT_PEM" -noout -subject >/dev/null 2>&1; then
-    echo "[gen_cert] ERRO: certificado gerado é inválido (openssl x509 falhou)" >&2
+    echo "[gen_cert] ERROR: generated certificate is invalid (openssl x509 failed)" >&2
     exit 1
 fi
 
 if ! openssl rsa -in "$KEY_PEM" -check -noout >/dev/null 2>&1; then
-    echo "[gen_cert] ERRO: chave privada gerada é inválida" >&2
+    echo "[gen_cert] ERROR: generated private key is invalid" >&2
     exit 1
 fi
 
-echo "[gen_cert] Verificação OK"
+echo "[gen_cert] Verification OK"
 
 # -----------------------------------------------------------------------------
-# Converte PEM em string literal C (com \n entre linhas)
+# Convert PEM to a C string literal (with \n between lines)
 # -----------------------------------------------------------------------------
 #
-# Estratégia: lê linha a linha e emite:
-#     "conteúdo-da-linha\n"
-# Isso evita problemas com xxd -i (que gera arrays de bytes hexadecimais
-# enormes e ilegíveis) e mantém o header inspecionável.
+# Strategy: read line by line and emit:
+#     "content-of-the-line\n"
+# This avoids the problems of xxd -i (which produces huge, unreadable
+# hexadecimal byte arrays) and keeps the header inspectable.
+#
+# NOTE: if the input file does not end with a newline, sed still appends
+# "\n" to the last line, so the C string will have one extra byte that was
+# not in the source. Harmless for PEM parsers; the *_LEN macro reflects
+# the C string length, not the file size.
 
 emit_pem_literal() {
     local file="$1"
-    # Escapa \, " e embrulha em "" com \n no fim.
-    # PEM padrão não tem \ nem " (só base64 e traços), mas o escape
-    # garante robustez caso o formato mude.
+    # Escapes \, " and wraps in "" with \n at the end.
+    # Standard PEM contains no \ or " (just base64 and dashes), but the
+    # escape makes it robust if the format ever changes.
     sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/    "/' -e 's/$/\\n"/' "$file"
 }
 
-echo "[gen_cert] Escrevendo $OUTPUT_FILE"
+echo "[gen_cert] Writing $OUTPUT_FILE"
+
+# Write to a temporary file and rename atomically, so a partial write is
+# never mistaken for a valid header.
+TMP_OUT="${OUTPUT_FILE}.tmp.$$"
+trap 'rm -rf "$WORK_DIR" "$TMP_OUT"' EXIT
 
 {
     cat <<'HEADER_EOF'
 /* =============================================================================
- * main/certs.h — GERADO AUTOMATICAMENTE por tools/gen_cert.sh
+ * main/certs.h - AUTOMATICALLY GENERATED by tools/gen_cert.sh
  * =============================================================================
  *
- * NÃO EDITE ESTE ARQUIVO À MÃO. Ele é sobrescrito quando você roda
+ * DO NOT EDIT THIS FILE BY HAND. It is overwritten when you run
  *   ./tools/gen_cert.sh --force
  *
- * Para alterar CN, SAN, validade ou tamanho da chave, edite as variáveis
- * no topo de tools/gen_cert.sh e regenere com --force.
+ * To change CN, SAN, validity, or key size, edit the variables at the top
+ * of tools/gen_cert.sh and regenerate with --force.
  *
- * As strings abaixo são embutidas no firmware e servidas pelo servidor
- * HTTPS local (main/ota_server.c).
+ * The strings below are embedded in the firmware and served by the local
+ * HTTPS server (main/ota_server.c).
  *
- * Declaradas como "static" para evitar múltiplas definições se este
- * header for incluído em mais de uma translation unit. Como só o
- * ota_server.c inclui, o custo é uma cópia por arquivo que incluir.
+ * Declared as "static" to avoid multiple definitions if this header is
+ * included in more than one translation unit. Since only ota_server.c
+ * includes it, the cost is one copy per including file.
  *
- * NÃO VERSIONE ESTE ARQUIVO. Adicione ao .gitignore.
+ * DO NOT COMMIT THIS FILE. Add it to .gitignore.
  * ========================================================================== */
 
 #ifndef CERTS_H
@@ -200,31 +221,34 @@ echo "[gen_cert] Escrevendo $OUTPUT_FILE"
 
 HEADER_EOF
 
-    # --- Certificado ---
+    # --- Certificate ---
     echo "static const char SERVER_CERT_PEM[] ="
     emit_pem_literal "$CERT_PEM"
     echo "    ;"
     echo ""
     echo "static const unsigned int SERVER_CERT_PEM_LEN ="
-    echo "    sizeof(SERVER_CERT_PEM);   /* com o '\\0' final */"
+    echo "    sizeof(SERVER_CERT_PEM);   /* including the trailing '\\0' */"
     echo ""
 
-    # --- Chave privada ---
+    # --- Private key ---
     echo "static const char SERVER_KEY_PEM[] ="
     emit_pem_literal "$KEY_PEM"
     echo "    ;"
     echo ""
     echo "static const unsigned int SERVER_KEY_PEM_LEN ="
-    echo "    sizeof(SERVER_KEY_PEM);    /* com o '\\0' final */"
+    echo "    sizeof(SERVER_KEY_PEM);    /* including the trailing '\\0' */"
     echo ""
 
     cat <<'FOOTER_EOF'
 #endif /* CERTS_H */
 FOOTER_EOF
-} > "$OUTPUT_FILE"
+} > "$TMP_OUT"
+
+mv "$TMP_OUT" "$OUTPUT_FILE"
+trap 'rm -rf "$WORK_DIR"' EXIT
 
 # -----------------------------------------------------------------------------
-# Relatório final
+# Final report
 # -----------------------------------------------------------------------------
 
 CERT_BYTES=$(wc -c < "$CERT_PEM")
@@ -232,9 +256,10 @@ KEY_BYTES=$(wc -c < "$KEY_PEM")
 HEADER_BYTES=$(wc -c < "$OUTPUT_FILE")
 
 echo "[gen_cert] OK"
-echo "[gen_cert]   certificado: $CERT_BYTES bytes"
-echo "[gen_cert]   chave:       $KEY_BYTES bytes"
-echo "[gen_cert]   header C:    $HEADER_BYTES bytes ($OUTPUT_FILE)"
-echo "[gen_cert] Fingerprint SHA-256 do certificado (para pinning manual):"
+echo "[gen_cert]   certificate: $CERT_BYTES bytes"
+echo "[gen_cert]   key:         $KEY_BYTES bytes"
+echo "[gen_cert]   C header:    $HEADER_BYTES bytes ($OUTPUT_FILE)"
+echo "[gen_cert] Certificate SHA-256 fingerprint (for manual pinning):"
 openssl x509 -in "$CERT_PEM" -noout -fingerprint -sha256 2>/dev/null \
-    | sed 's/^SHA256 Fingerprint=/[gen_cert]   /'
+    | sed -e 's/^SHA256 Fingerprint=/[gen_cert]   /' \
+          -e 's/^sha256 Fingerprint=/[gen_cert]   /'

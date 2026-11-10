@@ -1,85 +1,87 @@
 #!/usr/bin/env python3
 # =============================================================================
-# tools/status_poll.py — Poller do endpoint /status do ESP32
+# tools/status_poll.py - Poller for the ESP32 /status endpoint
 # =============================================================================
 #
-# Consulta https://<device>:<port>/status periodicamente e imprime todas as
-# métricas formatadas por categoria.
+# Polls https://<device>:<port>/status periodically and prints every
+# metric, grouped by category.
 #
-# Uso:
+# Usage:
 #   python tools/status_poll.py
 #   python tools/status_poll.py --device <IP>
 #   python tools/status_poll.py --device <IP> --interval 2
-#   python tools/status_poll.py --once        # imprime uma vez e sai
-#   python tools/status_poll.py --json        # saída crua (para pipe/jq)
+#   python tools/status_poll.py --once        # print once and exit
+#   python tools/status_poll.py --json        # raw output (for pipes / jq)
 #
-# Pré-requisitos:
+# Prerequisites:
 #   - Python 3.8+
-#   - Sem dependências externas (só stdlib)
+#   - No external dependencies (stdlib only)
 # =============================================================================
 
 import argparse
 import json
+import socket
 import ssl
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime
 
 
 # =============================================================================
-# Formatação
+# Formatting
 # =============================================================================
 
-# Ordem dos campos por categoria. Cada tupla: (chave, rótulo, sufixo).
+# Field order per category. Each tuple: (key, label, suffix).
 CATEGORIES = [
-    ("Geral", [
-        ("state",       "Estado",       ""),
-        ("uptime_ms",   "Uptime",       "ms"),
-        ("running",     "Partição",     ""),
-        ("next",        "Próxima OTA",  ""),
-        ("pending_verify", "Verify pendente", ""),
+    ("General", [
+        ("state",           "State",           ""),
+        ("uptime_ms",       "Uptime",          "ms"),
+        ("running",         "Partition",       ""),
+        ("next",            "Next OTA",        ""),
+        ("pending_verify",  "Pending verify",  ""),
     ]),
     ("Wi-Fi", [
-        ("wifi_connected", "Conectado", ""),
+        ("wifi_connected", "Connected", ""),
         ("wifi_rssi",      "RSSI",      "dBm"),
     ]),
     ("MQTT", [
-        ("mqtt_connected",  "Conectado",   ""),
-        ("mqtt_published",  "Publicadas",  ""),
-        ("mqtt_received",   "Recebidas",   ""),
-        ("mqtt_dropped",    "Descartadas", ""),
+        ("mqtt_connected",  "Connected",  ""),
+        ("mqtt_published",  "Published",  ""),
+        ("mqtt_received",   "Received",   ""),
+        ("mqtt_dropped",    "Dropped",    ""),
     ]),
-    ("Filas", [
+    ("Queues", [
         ("queue_comm_msg",     "comm_msg",     ""),
         ("queue_camera_cmd",   "camera_cmd",   ""),
         ("queue_actuator_cmd", "actuator_cmd", ""),
     ]),
-    ("Imagens", [
-        ("images_captured",           "Capturadas",     ""),
-        ("images_sent",               "Enviadas",       ""),
-        ("images_rejected_quality",   "Rej. qualidade", ""),
-        ("images_rejected_network",   "Rej. rede",      ""),
+    ("Images", [
+        ("images_captured",          "Captured",      ""),
+        ("images_sent",              "Sent",          ""),
+        ("images_rejected_quality",  "Rej. quality",  ""),
+        ("images_rejected_network",  "Rej. network",  ""),
     ]),
-    ("Qualidade", [
-        ("avg_brightness", "Brilho médio",    ""),
-        ("avg_sharpness",  "Nitidez média",   ""),
+    ("Quality", [
+        ("avg_brightness", "Avg brightness", ""),
+        ("avg_sharpness",  "Avg sharpness",  ""),
     ]),
-    ("Resultado", [
-        ("last_result", "Último",     ""),
-        ("last_error",  "Último erro",""),
+    ("Result", [
+        ("last_result", "Last",         ""),
+        ("last_error",  "Last error",   ""),
     ]),
     ("Features", [
-        ("hmac_enabled",           "HMAC",           ""),
-        ("quality_filter_enabled", "Filtro qualidade", ""),
+        ("hmac_enabled",           "HMAC",            ""),
+        ("quality_filter_enabled", "Quality filter",  ""),
     ]),
 ]
 
 
 def _format_value(v, suffix: str) -> str:
-    """Formata um valor para exibição."""
+    """Formats a value for display."""
     if isinstance(v, bool):
-        return "sim" if v else "não"
+        return "yes" if v else "no"
     if v is None:
         return "-"
     if isinstance(v, int):
@@ -94,29 +96,33 @@ def _format_value(v, suffix: str) -> str:
 
 
 def print_status(data: dict) -> None:
-    """Imprime o JSON do /status formatado por categoria."""
+    """Prints the /status JSON formatted by category."""
     ts = datetime.now().strftime("%H:%M:%S")
 
     print()
     print("=" * 60)
-    print(f"  /status  —  {ts}")
+    print(f"  /status  -  {ts}")
     print("=" * 60)
 
     for category, fields in CATEGORIES:
-        print(f"\n┌─ {category} " + "─" * (55 - len(category)))
+        header = f"+-- {category} " + "-" * max(0, 55 - len(category))
+        print(f"\n{header}")
         for key, label, suffix in fields:
             if key in data:
                 val = _format_value(data[key], suffix)
-                print(f"│ {label:22s} {val}")
-        print(f"└" + "─" * 58)
+                print(f"| {label:22s} {val}")
+        print("+" + "-" * 58)
 
 
 # =============================================================================
-# Cliente HTTP
+# HTTP client
 # =============================================================================
 
 def fetch_status(url: str, timeout: float) -> dict:
     ctx = ssl.create_default_context()
+    # The ESP32 uses a self-signed certificate (see certs.h on the firmware
+    # side). Accept it without verification - intended for LAN / bench use.
+    # Do NOT reuse this in code that talks to arbitrary public servers.
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
 
@@ -130,23 +136,23 @@ def fetch_status(url: str, timeout: float) -> dict:
 
 def build_argparser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        description="Poller do endpoint /status do ESP32",
+        description="Poller for the ESP32 /status endpoint",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     p.add_argument("--device", default="10.198.76.23",
-                   help="IP do ESP32")
+                   help="ESP32 IP address")
     p.add_argument("--port", type=int, default=8443,
-                   help="Porta HTTPS do servidor de OTA")
+                   help="HTTPS port of the OTA server")
     p.add_argument("--interval", type=float, default=5.0,
-                   help="Intervalo entre polls em segundos")
+                   help="Seconds between polls")
     p.add_argument("--timeout", type=float, default=5.0,
-                   help="Timeout da conexão HTTP")
+                   help="HTTP connection timeout (seconds)")
     p.add_argument("--once", action="store_true",
-                   help="Executa uma vez e sai")
+                   help="Run once and exit")
     p.add_argument("--json", action="store_true",
-                   help="Imprime JSON cru em vez de formatar")
+                   help="Print raw JSON instead of formatting")
     p.add_argument("--compact", action="store_true",
-                   help="Formato compacto (uma linha por poll)")
+                   help="Compact format (one line per poll)")
     return p
 
 
@@ -154,9 +160,9 @@ def main() -> int:
     args = build_argparser().parse_args()
     url = f"https://{args.device}:{args.port}/status"
 
-    import time
-
     while True:
+        ok = True
+
         try:
             data = fetch_status(url, args.timeout)
 
@@ -175,27 +181,31 @@ def main() -> int:
                 print_status(data)
 
         except urllib.error.HTTPError as exc:
+            ok = False
             print(f"[{datetime.now():%H:%M:%S}] HTTP {exc.code} {exc.reason}",
                   file=sys.stderr)
         except urllib.error.URLError as exc:
-            print(f"[{datetime.now():%H:%M:%S}] Erro de conexão: {exc.reason}",
+            ok = False
+            print(f"[{datetime.now():%H:%M:%S}] Connection error: {exc.reason}",
                   file=sys.stderr)
-        except TimeoutError:
-            print(f"[{datetime.now():%H:%M:%S}] Timeout após {args.timeout}s",
-                  file=sys.stderr)
+        except (socket.timeout, TimeoutError):
+            ok = False
+            print(f"[{datetime.now():%H:%M:%S}] Timeout after "
+                  f"{args.timeout}s", file=sys.stderr)
         except KeyboardInterrupt:
-            print("\nEncerrando.")
+            print("\nExiting.")
             return 0
-        except Exception as exc:  # noqa: BLE001
-            print(f"[{datetime.now():%H:%M:%S}] Erro: {exc}", file=sys.stderr)
+        except Exception as exc:  # noqa: BLE001 - catch-all for robustness in a long-running loop
+            ok = False
+            print(f"[{datetime.now():%H:%M:%S}] Error: {exc}", file=sys.stderr)
 
         if args.once:
-            return 0
+            return 0 if ok else 1
 
         try:
             time.sleep(args.interval)
         except KeyboardInterrupt:
-            print("\nEncerrando.")
+            print("\nExiting.")
             return 0
 
 

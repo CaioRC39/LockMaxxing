@@ -1,4 +1,4 @@
-# LockMaxxing — Cheat Sheet
+# LockMaxxing - Cheat Sheet
 
 Referência rápida de todos os comandos usados no desenvolvimento e teste
 do firmware ESP32-S3-CAM. Organizada por tarefa.
@@ -84,7 +84,7 @@ python tools\status_poll.py --device <ESP_IP> --once --json
 ## 3. Servidor MQTT de teste (análise simulada)
 
 ```powershell
-# Terminal 1 — broker (deixar rodando)
+# Terminal 1 - broker (deixar rodando)
 # Windows: mosquitto rodando como serviço (já sobe no boot)
 # Verificar:
 Get-Service mosquitto
@@ -93,16 +93,16 @@ Get-Service mosquitto
 # Se não estiver rodando:
 Start-Service mosquitto
 
-# Terminal 2 — servidor de análise
+# Terminal 2 - servidor de análise
 python tools\mqtt_test_server.py `
   --broker <PC_IP> `
   --mode always-approve
 
 # Modos de decisão:
-#   always-approve  — sempre aprova (teste do servo + LED verde)
-#   always-reject   — sempre rejeita (teste do buzzer + LED vermelho)
-#   alternate       — aprova IDs pares, rejeita ímpares (teste de ambos)
-#   random          — sorteia
+#   always-approve  - sempre aprova (teste do servo + LED verde)
+#   always-reject   - sempre rejeita (teste do buzzer + LED vermelho)
+#   alternate       - aprova IDs pares, rejeita ímpares (teste de ambos)
+#   random          - sorteia
 
 # Com validação HMAC (mesmo segredo do menuconfig):
 python tools\mqtt_test_server.py `
@@ -116,7 +116,7 @@ received_images\
 
 ---
 
-## 4. OTA — Teste de atualização
+## 4. OTA - Teste de atualização
 
 ```powershell
 # PUSH (envia .bin para a placa)
@@ -124,10 +124,10 @@ python tools\ota_test_server.py push build\LockMaxxing.bin `
   --device <ESP_IP>
 
 # PULL (placa baixa .bin de um servidor HTTPS)
-# Terminal 1 — hospedar o .bin:
+# Terminal 1 - hospedar o .bin:
 python tools\ota_test_server.py serve build\LockMaxxing.bin --port 8443
 
-# Terminal 2 — disparar o pull:
+# Terminal 2 - disparar o pull:
 python tools\ota_test_server.py pull `
   --device <ESP_IP> `
   --from https://<PC_IP>:8443/LockMaxxing.bin
@@ -155,7 +155,7 @@ curl.exe -k -X POST https://<ESP_IP>:8443/admin/config `
 ```powershell
 cd tools\certs
 
-# CA (autoridade certificadora) — só se estiver criando do zero
+# CA (autoridade certificadora) - só se estiver criando do zero
 openssl genrsa -out ca.key 2048
 openssl req -new -x509 -days 3650 -key ca.key -out ca.crt `
   -subj "/C=BR/O=LockMaxxing/CN=LockMaxxing-CA"
@@ -255,7 +255,7 @@ idf.py -p COMx erase-flash
 idf.py -p COMx flash
 
 # Apagar apenas a NVS (mantém firmware):
-# Use o botão físico (BOOT 5s) — mais prático
+# Use o botão físico (BOOT 5s) - mais prático
 
 # Entrar no portal de provisionamento:
 #   1. Reset de fábrica (BOOT 5s ou HTTP)
@@ -339,12 +339,12 @@ idf.py -p COMx monitor | Tee-Object -FilePath log.txt
 #   QUALITY, HMAC, LED, BTN_RESET, STATS
 
 # Padrões importantes no log:
-#   STATE: TRANSITION: X --[EVENT]--> Y   — mudança de estado
-#   QUALITY: Análise: ... → OK            — filtro aprovou
-#   QUALITY: Rejeitado: TOO_XXX           — filtro rejeitou
+#   STATE: TRANSITION: X --[EVENT]--> Y   - mudança de estado
+#   QUALITY: Análise: ... → OK            - filtro aprovou
+#   QUALITY: Rejeitado: TOO_XXX           - filtro rejeitou
 #   MQTT: Resultado recebido: id=N, APROVADO
 #   OTA_CLIENT: SHA-256 confere com o esperado
-#   OTA_SRV: OTA aplicada — reboot em 2000 ms
+#   OTA_SRV: OTA aplicada - reboot em 2000 ms
 #   BTN_RESET: RESET DE FÁBRICA ACIONADO
 ```
 
@@ -385,7 +385,7 @@ idf.py menuconfig
 
 ---
 
-## 10. Troubleshooting — erros comuns
+## 10. Troubleshooting - erros comuns
 
 | Erro | Causa | Fix |
 |------|-------|-----|
@@ -437,41 +437,41 @@ git status
 ```
 LockMaxxing/
 ├── main/
-│   ├── main.c              — app_main, init sequencial
-│   ├── config.h            — constantes de hardware + refs Kconfig
-│   ├── Kconfig.projbuild   — opções do menuconfig
-│   ├── CMakeLists.txt      — SRCS, REQUIRES, geração de headers
-│   ├── camera.c/.h         — OV5640
-│   ├── wifi.c/.h           — station com backoff
-│   ├── mqtt.c/.h           — cliente MQTT + parser resultado
-│   ├── actuators.c/.h      — servo + buzzer (LED via WS2812)
-│   ├── led_status.c/.h     — LED WS2812 de status
-│   ├── state_machine.c/.h  — autômato puro
-│   ├── tasks.c/.h          — 4 tasks + orquestração
-│   ├── quality_filter.c/.h — filtro de qualidade (decode JPEG)
-│   ├── hmac_auth.c/.h      — HMAC-SHA256 (PSA Crypto)
-│   ├── stats.c/.h          — contadores para /status
-│   ├── app_config.c/.h     — persistência NVS
-│   ├── wifi_provisioning.c/.h — portal SoftAP
-│   ├── factory_reset_button.c/.h — botão BOOT
-│   ├── ota_common.c/.h     — núcleo OTA
-│   ├── ota_client.c        — cliente HTTPS (pull)
-│   ├── ota_server.c        — servidor HTTPS (push + /status + /admin)
-│   └── *.h                 — headers
+│   ├── main.c              - app_main, init sequencial
+│   ├── config.h            - constantes de hardware + refs Kconfig
+│   ├── Kconfig.projbuild   - opções do menuconfig
+│   ├── CMakeLists.txt      - SRCS, REQUIRES, geração de headers
+│   ├── camera.c/.h         - OV5640
+│   ├── wifi.c/.h           - station com backoff
+│   ├── mqtt.c/.h           - cliente MQTT + parser resultado
+│   ├── actuators.c/.h      - servo + buzzer (LED via WS2812)
+│   ├── led_status.c/.h     - LED WS2812 de status
+│   ├── state_machine.c/.h  - autômato puro
+│   ├── tasks.c/.h          - 4 tasks + orquestração
+│   ├── quality_filter.c/.h - filtro de qualidade (decode JPEG)
+│   ├── hmac_auth.c/.h      - HMAC-SHA256 (PSA Crypto)
+│   ├── stats.c/.h          - contadores para /status
+│   ├── app_config.c/.h     - persistência NVS
+│   ├── wifi_provisioning.c/.h - portal SoftAP
+│   ├── factory_reset_button.c/.h - botão BOOT
+│   ├── ota_common.c/.h     - núcleo OTA
+│   ├── ota_client.c        - cliente HTTPS (pull)
+│   ├── ota_server.c        - servidor HTTPS (push + /status + /admin)
+│   └── *.h                 - headers
 ├── tools/
-│   ├── gen_cert.sh         — cert auto-assinado (HTTPS local)
-│   ├── gen_mqtt_certs.sh   — certs mTLS (MQTT)
-│   ├── mqtt_test_server.py — servidor de teste MQTT
-│   ├── ota_test_server.py  — servidor de teste OTA
-│   ├── status_poll.py      — poller do /status
-│   ├── certs/              — certificados (GITIGNORED)
-│   └── host_tests/         — 78 testes de lógica pura
-├── partitions.csv          — nvs, otadata, ota_0, ota_1
-├── sdkconfig.defaults      — config do IDF (target, PSRAM, MQTT)
-├── README.md               — documentação principal
+│   ├── gen_cert.sh         - cert auto-assinado (HTTPS local)
+│   ├── gen_mqtt_certs.sh   - certs mTLS (MQTT)
+│   ├── mqtt_test_server.py - servidor de teste MQTT
+│   ├── ota_test_server.py  - servidor de teste OTA
+│   ├── status_poll.py      - poller do /status
+│   ├── certs/              - certificados (GITIGNORED)
+│   └── host_tests/         - 78 testes de lógica pura
+├── partitions.csv          - nvs, otadata, ota_0, ota_1
+├── sdkconfig.defaults      - config do IDF (target, PSRAM, MQTT)
+├── README.md               - documentação principal
 ├── docs/
-│   └── cheat_sheet.md      — este arquivo
-└── .gitignore              — build/, sdkconfig, certs/, mqtt_certs.h
+│   └── cheat_sheet.md      - este arquivo
+└── .gitignore              - build/, sdkconfig, certs/, mqtt_certs.h
 ```
 
 ---

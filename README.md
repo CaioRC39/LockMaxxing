@@ -1,4 +1,4 @@
-# LockMaxxing — Smart Edge Node (ESP32-S3-CAM)
+# LockMaxxing - Smart Edge Node (ESP32-S3-CAM)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
@@ -27,7 +27,7 @@ documentados com plano de execução.
 7. [Provisionamento (Wi-Fi via portal)](#7-provisionamento-wi-fi-via-portal)
 8. [Segurança: mTLS + HMAC](#8-segurança-mtls--hmac)
 9. [Servidores de teste](#9-servidores-de-teste)
-10. [OTA — push e pull](#10-ota--push-e-pull)
+10. [OTA - push e pull](#10-ota--push-e-pull)
 11. [Filtro de qualidade](#11-filtro-de-qualidade)
 12. [LED de status (WS2812)](#12-led-de-status-ws2812)
 13. [Observabilidade: `/status`](#13-observabilidade-status)
@@ -61,9 +61,9 @@ boot → self-test → Wi-Fi (NVS ou portal) → MQTT sobre mTLS →
 - Watchdog em 3 camadas (Task 10s, Interrupt 800ms, RTC)
 
 **Comunicação**
-- **MQTT sobre mTLS** (porta 8883) — broker e cliente autenticados
+- **MQTT sobre mTLS** (porta 8883) - broker e cliente autenticados
 - Fragmentação em chunks de 2 KB com header binário big-endian
-- HMAC-SHA256 por imagem (id + size + chunks + bytes) — autenticidade
+- HMAC-SHA256 por imagem (id + size + chunks + bytes) - autenticidade
 - QoS 1 com detecção de duplicatas no servidor
 
 **Segurança em camadas**
@@ -114,7 +114,7 @@ boot → self-test → Wi-Fi (NVS ou portal) → MQTT sobre mTLS →
 - **PSRAM octal** (N16R8). Para variantes R8 (quad PSRAM), ajustar
   `CONFIG_SPIRAM_MODE_OCT` → `CONFIG_SPIRAM_MODE_QUAD` no `sdkconfig.defaults`.
 - **Câmera OV5640** com `set_special_effect(s, 2)` (grayscale no sensor).
-  A imagem sai em tons de cinza, ~40% menor que colorida — decisão de design
+  A imagem sai em tons de cinza, ~40% menor que colorida - decisão de design
   para reduzir banda e simplificar a análise de qualidade. Para reverter,
   remover a linha em `apply_sensor_specific_config()` em `camera.c`.
 - **XCLK de 10 MHz** (não 20 MHz). A placa tem skew de sinal no barramento
@@ -127,9 +127,9 @@ boot → self-test → Wi-Fi (NVS ou portal) → MQTT sobre mTLS →
 
 ### Otimizações de performance
 
-- `CONFIG_NEWLIB_NANO_FORMAT=y` — economiza ~105 KB de flash
-- `esp_wifi_set_ps(WIFI_PS_NONE)` — latência de rede 250 → 10 ms
-- `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP` removido — Wi-Fi em RAM interna
+- `CONFIG_NEWLIB_NANO_FORMAT=y` - economiza ~105 KB de flash
+- `esp_wifi_set_ps(WIFI_PS_NONE)` - latência de rede 250 → 10 ms
+- `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP` removido - Wi-Fi em RAM interna
 - `-O2` no firmware, `-Os` no bootloader
 
 ---
@@ -181,7 +181,7 @@ espressif/led_strip: "^3.1.1"      # WS2812 via RMT
 espressif/esp_jpeg: "^1.3.1"       # decode JPEG para filtro
 ```
 
-*(`espressif/esp_littlefs` será adicionado na Fase 4 — offline queue.)*
+*(`espressif/esp_littlefs` será adicionado na Fase 4 - offline queue.)*
 
 ### Dependências internas do IDF (`REQUIRES` em `main/CMakeLists.txt`)
 
@@ -317,7 +317,7 @@ idf.py -p COM5 monitor
 
 ```
 APP: ===============================================
-APP:  ESP32-CAM MQTT + OTA — boot V2
+APP:  ESP32-CAM MQTT + OTA - boot V2
 APP: ===============================================
 APP_CFG: Config carregada: ssid='Regrose', uri='mqtts://192.168.15.5:8883', provisioned=1
 OTA_COMMON: Rodando da partição 'ota_0' (offset=0x00020000, ...)
@@ -327,7 +327,7 @@ CAMERA: Câmera inicializada: OV5640, frame size 10, qualidade 12
 CAMERA: Filtro de qualidade ATIVO: brilho [30, 240], nitidez >= 200
 ACTUATOR: Atuadores prontos: buzzer=GPIO3, servo=GPIO21 (timer=1, canal=1)
 LED: LED WS2812 inicializado (GPIO 48, RMT 10 MHz)
-WIFI: Wi-Fi inicializado — SSID='Regrose'
+WIFI: Wi-Fi inicializado - SSID='Regrose'
 WIFI: Associado ao AP
 WIFI: IP obtido: 192.168.15.7
 MQTT: URI do broker: mqtts://192.168.15.5:8883
@@ -336,20 +336,20 @@ MQTT: mTLS: client cert (1663 bytes), key (1708 bytes)
 MQTT: Cliente MQTT iniciado: broker='mqtts://192.168.15.5:8883', client_id='esp32-camera-01'
 MQTT: Conectado ao broker
 MQTT: Assinado 'lockmaxxing/camera/result'
-OTA_COMMON: Firmware confirmado como válido — rollback cancelado
+OTA_COMMON: Firmware confirmado como válido - rollback cancelado
 TASKS: Todas as 4 tasks iniciadas
 OTA_SRV: Servidor HTTPS ativo em https://192.168.15.7:8443
-APP: app_main concluído — sistema em regime
+APP: app_main concluído - sistema em regime
 ```
 
 ### Boot em modo provisionamento (primeiro boot ou reset de fábrica)
 
 ```
-APP_CFG: NVS vazia — primeiro boot
-APP_CFG: Kconfig também está com default — portal vai abrir
-APP: Não provisionado — iniciando portal de configuração
+APP_CFG: NVS vazia - primeiro boot
+APP_CFG: Kconfig também está com default - portal vai abrir
+APP: Não provisionado - iniciando portal de configuração
 WIFI_PROV: === Modo provisionamento ===
-WIFI_PROV: AP_START recebido — SoftAP ativo
+WIFI_PROV: AP_START recebido - SoftAP ativo
 WIFI_PROV: AP IP: 192.168.4.1
 WIFI_PROV: Handler registrado: /
 WIFI_PROV: Handler registrado: /save
@@ -357,7 +357,7 @@ WIFI_PROV: Handler registrado: /generate_204
 WIFI_PROV: Handler registrado: /hotspot-detect.html
 WIFI_PROV: Handler registrado: /connecttest.txt
 WIFI_PROV: Handler registrado: /
-WIFI_PROV: SoftAP 'LockMaxxing-Setup' ativo — portal em http://192.168.4.1/
+WIFI_PROV: SoftAP 'LockMaxxing-Setup' ativo - portal em http://192.168.4.1/
 WIFI_PROV: Timeout: 600 s
 ```
 
@@ -386,7 +386,7 @@ Placa liga em modo portal. Log mostra `SoftAP 'LockMaxxing-Setup' ativo`.
 **2. No celular/PC:**
 
 - Conecte no Wi-Fi **`LockMaxxing-Setup`** (senha em `CONFIG_LOCKMAXXING_PROVISIONING_AP_PASSWORD` ou aberto)
-- Sistema vai avisar "sem internet" — **aceite manter conectado**
+- Sistema vai avisar "sem internet" - **aceite manter conectado**
 - Portal deve abrir automaticamente; se não:
   - **Android:** abra Chrome, digite `192.168.4.1`
   - **iOS:** abra Safari, digite `192.168.4.1`
@@ -400,24 +400,24 @@ Placa liga em modo portal. Log mostra `SoftAP 'LockMaxxing-Setup' ativo`.
 
 **4. Após o reboot:**
 
-Placa conecta à rede e ao broker (URI vem do Kconfig — `mqtts://...`). Log mostra `MQTT: Conectado ao broker`.
+Placa conecta à rede e ao broker (URI vem do Kconfig - `mqtts://...`). Log mostra `MQTT: Conectado ao broker`.
 
 ### Reset de fábrica (voltar ao portal)
 
-**Opção 1 — botão físico (recomendado):**
+**Opção 1 - botão físico (recomendado):**
 
 - Segure o botão **BOOT** por 5 segundos durante operação normal
 - Log: `BTN_RESET: RESET DE FÁBRICA ACIONADO`
 - NVS apagada, reboot automático, portal reabre
 
-**Opção 2 — endpoint HTTP:**
+**Opção 2 - endpoint HTTP:**
 
 ```bash
 curl.exe -k -X POST https://192.168.15.7:8443/factory-reset \
   -H "X-Admin-Token: <TOKEN_DO_MENUCONFIG>"
 ```
 
-**Opção 3 — se o Wi-Fi falhar 3 vezes consecutivas:**
+**Opção 3 - se o Wi-Fi falhar 3 vezes consecutivas:**
 
 O firmware detecta e reinicia em modo portal automaticamente
 (`CONFIG_LOCKMAXXING_PROVISIONING_RESTART_ON_FAIL=3`).
@@ -468,19 +468,19 @@ Camada 3: Payload  → HMAC-SHA256 (integridade + autenticidade)
 Execute dentro de `tools/certs/`:
 
 ```bash
-# CA — Autoridade Certificadora raiz
+# CA - Autoridade Certificadora raiz
 openssl genrsa -out ca.key 2048
 openssl req -new -x509 -days 3650 -key ca.key -out ca.crt \
   -subj "/C=BR/O=LockMaxxing/CN=LockMaxxing-CA"
 
-# Servidor (broker) — CN = IP ou hostname do broker
+# Servidor (broker) - CN = IP ou hostname do broker
 openssl genrsa -out server.key 2048
 openssl req -new -key server.key -out server.csr \
   -subj "/C=BR/O=LockMaxxing/CN=192.168.15.5"
 openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key \
   -CAcreateserial -out server.crt -days 3650 -extfile server.ext
 
-# Cliente (ESP32) — para mTLS
+# Cliente (ESP32) - para mTLS
 openssl genrsa -out client.key 2048
 openssl req -new -key client.key -out client.csr \
   -subj "/C=BR/O=LockMaxxing/CN=esp32-camera-01"
@@ -492,7 +492,7 @@ openssl verify -CAfile ca.crt server.crt   # server.crt: OK
 openssl verify -CAfile ca.crt client.crt   # client.crt: OK
 ```
 
-**Arquivos de extensão (SAN — obrigatório em OpenSSL 3.x):**
+**Arquivos de extensão (SAN - obrigatório em OpenSSL 3.x):**
 
 `tools/certs/server.ext`:
 ```ini
@@ -597,7 +597,7 @@ O log do ESP32 registra IP + contador:
 OTA_SRV: Rate limit excedido: 192.168.15.5 (6 req / 60 s)
 ```
 
-### Segurança — checklist de produção
+### Segurança - checklist de produção
 
 | Item | Dev | Produção |
 |------|-----|----------|
@@ -647,7 +647,7 @@ broker MQTT, servidor de análise simulada e servidor OTA. Todos usam **TLS/mTLS
 - **Windows:** [mosquitto.org/download](https://mosquitto.org/download/)
 
 **Versão recomendada:** **2.0.18** (a 2.1.x tem bugs conhecidos com
-`require_certificate` em Windows — ver Troubleshooting).
+`require_certificate` em Windows - ver Troubleshooting).
 
 **Configuração** (`mosquitto-tls.conf`):
 
@@ -694,7 +694,7 @@ mosquitto_sub -h localhost -p 8883 `
 
 Conectar e ficar parado = OK. `Ctrl+C` para sair.
 
-**Teste de segurança** — sem cert de cliente (deve falhar):
+**Teste de segurança** - sem cert de cliente (deve falhar):
 
 ```powershell
 mosquitto_sub -h localhost -p 8883 --cafile ca.crt -V mqttv311 -t "test" -v
@@ -769,7 +769,7 @@ python tools\mqtt_test_server.py `
 Esperado:
 
 ```
-[FINALIZE] id=2: HMAC INVÁLIDO — rejeitando
+[FINALIZE] id=2: HMAC INVÁLIDO - rejeitando
 ```
 
 E o ESP32 vai receber `RESULT_TIMEOUT` após 30 s e voltar a `IDLE`.
@@ -780,13 +780,13 @@ Suporta dois modos: **push** (envia `.bin` para o ESP32) e **pull** (hospeda
 `.bin` para o ESP32 baixar via HTTPS).
 
 ```powershell
-# PUSH — envia .bin para o ESP32
+# PUSH - envia .bin para o ESP32
 python tools\ota_test_server.py push build\LockMaxxing.bin --device 192.168.15.7
 
-# PULL — hospedar o .bin (Terminal 1)
+# PULL - hospedar o .bin (Terminal 1)
 python tools\ota_test_server.py serve build\LockMaxxing.bin --port 8443
 
-# PULL — disparar (Terminal 2)
+# PULL - disparar (Terminal 2)
 python tools\ota_test_server.py pull `
   --device 192.168.15.7 `
   --from https://192.168.15.5:8443/LockMaxxing.bin
@@ -831,7 +831,7 @@ python tools\status_poll.py --device 192.168.15.7 --once --json
 
 ---
 
-## 10. OTA — push e pull
+## 10. OTA - push e pull
 
 ### 10.1. Push (cliente envia firmware para o ESP32)
 
@@ -889,7 +889,7 @@ POST /pull-ota {"url":"https://...","sha256":"..."}
 ```
 
 **Retry:** 2 tentativas com 2 s entre elas. `ESP_ERR_INVALID_CRC` (SHA
-mismatch) **não retenta** — se o arquivo está corrompido no servidor,
+mismatch) **não retenta** - se o arquivo está corrompido no servidor,
 baixar de novo não resolve.
 
 ### 10.3. Rollback automático
@@ -962,7 +962,7 @@ QUALITY_TOO_BLURRY  → rejeita
   ↓
 comm_task é notificada via COMM_MSG_CAMERA_REJECTED
   ↓
-STATE: CAPTURING → IDLE (não vai para ERROR — rejeição não é erro)
+STATE: CAPTURING → IDLE (não vai para ERROR - rejeição não é erro)
 ```
 
 **Por que decodificar o JPEG em vez de fazer dupla captura:** a troca
@@ -995,7 +995,7 @@ variance = E[lap²] - (E[lap])²
 | Objeto próximo em foco | 100–200 | 800–3000 |
 
 **Nota sobre `TOO_BRIGHT`:** o sensor tem auto-exposure, então apontar para
-uma lâmpada **não** produz uma imagem de brilho 250 — o sensor reduz a
+uma lâmpada **não** produz uma imagem de brilho 250 - o sensor reduz a
 exposição e o brilho médio fica em ~100. O filtro `TOO_BRIGHT` só dispara
 em superexposição extrema. Imagens "estranhas" em cenas claras são
 normalmente **TOO_BLURRY** (baixa nitidez), não TOO_BRIGHT.
@@ -1101,7 +1101,7 @@ Aumente para demonstrações ao ar livre, reduza para laboratório escuro.
 ### 12.3. Arquitetura
 
 Task `led_status` (prioridade 1, 2 KB stack, roda a 20 Hz) lê o estado atual
-via spinlock e aplica o padrão correspondente. Sem mutex — a leitura/escrita
+via spinlock e aplica o padrão correspondente. Sem mutex - a leitura/escrita
 de `sm_state_t` (enum, 4 bytes) é atômica no Xtensa.
 
 `led_status_set()` é chamado em `on_enter_state()` (tasks.c) e pode ser
@@ -1172,7 +1172,7 @@ curl.exe -k https://192.168.15.7:8443/status
 | `last_error` | Qual foi o último problema? |
 | `hmac_enabled`/`quality_filter_enabled` | Features compiladas? |
 
-**Contadores resetam em reboot** (não persistem em NVS — evita desgaste de
+**Contadores resetam em reboot** (não persistem em NVS - evita desgaste de
 flash por contadores que mudam a cada 30 s).
 
 **Uso recomendado durante testes:** deixar `status_poll.py --compact` rodando
@@ -1218,7 +1218,7 @@ automaticamente na primeira execução (`tools/host_tests/external/`).
 
 | Sintoma | Causa | Solução |
 |---------|-------|---------|
-| Portal abre toda vez mesmo após configurar | NVS não persiste | Verificar `app_config_save()` — pode ter chave errada |
+| Portal abre toda vez mesmo após configurar | NVS não persiste | Verificar `app_config_save()` - pode ter chave errada |
 | `Wi-Fi não conectou em 30000 ms` | SSID/senha errados ou 5 GHz-only | Rede deve ser **2.4 GHz** |
 | Reconecta em loop | Power save + AP instável | `esp_wifi_set_ps(WIFI_PS_NONE)` já aplicado |
 | Ping 250 ms | Power save ativo | Verificar `WIFI_PS_NONE` no handler `STA_CONNECTED` |
@@ -1312,12 +1312,12 @@ openssl s_client -connect 192.168.15.5:8883 -CAfile ca.crt
 | `camera_task` | 4 | 1 | 6144 | Aguarda comando, captura, aplica filtro, entrega frame |
 | `comm_task` | 3 | 0 | 6144 | Máquina de estados, envia chunks MQTT, gerencia timeouts |
 | `actuator_task` | 2 | 1 | 3072 | Executa sequências APROVADO/REPROVADO (~3 s) |
-| `led_status` | 1 | — | 2048 | Atualiza LED WS2812 a 20 Hz |
-| `btn_reset` | 1 | — | 3072 | Monitora BOOT para reset de fábrica |
+| `led_status` | 1 | - | 2048 | Atualiza LED WS2812 a 20 Hz |
+| `btn_reset` | 1 | - | 3072 | Monitora BOOT para reset de fábrica |
 
 **Durante provisioning (temporário):**
-- `dns_prov` (prio 3, 3072) — DNS captive portal
-- `httpd` interno — servidor HTTP do portal
+- `dns_prov` (prio 3, 3072) - DNS captive portal
+- `httpd` interno - servidor HTTP do portal
 
 **Distribuição por core:** rede no Core 0 (stack TCP/IP também está lá),
 periféricos no Core 1. Evita contenção de cache.
@@ -1386,7 +1386,7 @@ actuator_cmd_queue  (comm → actuator,  prof. 2)
 
 ```
 T=0s   comm_task: compute_state_timeout() → 30s
-       xQueueReceive(comm_msg_queue, 30s) — bloqueia
+       xQueueReceive(comm_msg_queue, 30s) - bloqueia
 
 T=30s  timeout → TRIGGER_CAPTURE
        on_enter_state(CAPTURING): xQueueSend(camera_cmd_queue)
@@ -1465,7 +1465,7 @@ T=30s  timeout → TRIGGER_CAPTURE
 | `ERROR` | 3 s | `RESET` |
 
 **Nota sobre `CAPTURE_REJECTED`:** transiciona de `CAPTURING` para **`IDLE`**,
-não para `ERROR`. Rejeição por qualidade **não é erro** — é o filtro fazendo
+não para `ERROR`. Rejeição por qualidade **não é erro** - é o filtro fazendo
 seu trabalho. O próximo ciclo ocorre normalmente em 30 s.
 
 ---
@@ -1515,12 +1515,12 @@ ventilação no case + regulador 3.3 V dedicado.
 ### Por que FreeRTOS em vez de bare-metal
 
 Wi-Fi, MQTT e TLS do IDF são tasks internas. Bare-metal significaria
-reimplementar o scheduler cooperativo — reinventar o FreeRTOS, pior.
+reimplementar o scheduler cooperativo - reinventar o FreeRTOS, pior.
 A preempção garante que a rede rode mesmo durante o processamento de JPEG.
 
 ### Por que 4 tasks e não 1 superloop
 
-Uma task monolítica acoplaria rede, câmera e atuadores — debug infernal.
+Uma task monolítica acoplaria rede, câmera e atuadores - debug infernal.
 As 4 tasks isolam falhas: se a câmera trava, o Wi-Fi continua vivo e o
 watchdog reinicia só a `camera_task`.
 
@@ -1534,16 +1534,16 @@ das análises. Reverter: uma linha em `camera.c`.
 ### Por que XCLK de 10 MHz
 
 A 20 MHz, o barramento DVP tem skew entre as 8 linhas de dados suficiente
-para causar leitura errada sistemática de bytes — gradiente horizontal
+para causar leitura errada sistemática de bytes - gradiente horizontal
 (lado direito mais escuro). A 10 MHz, o período do PCLK dobra e a margem
 contra o skew dobra. Custo: FPS cai ~50%, latência de captura aumenta.
 Sem custo em qualidade com `GRAB_WHEN_EMPTY`.
 
 ### Por que chunks de 2 KB
 
-- 512 B — 100 mensagens por 50 KB, overhead alto
-- 2 KB — equilíbrio overhead/backpressure (caber 2 em `MQTT_BUFFER_SIZE=4096`)
-- 4 KB — buffer de saída enche rápido
+- 512 B - 100 mensagens por 50 KB, overhead alto
+- 2 KB - equilíbrio overhead/backpressure (caber 2 em `MQTT_BUFFER_SIZE=4096`)
+- 4 KB - buffer de saída enche rápido
 
 ### Por que QoS 1
 
@@ -1570,14 +1570,14 @@ plugado, escolha óbvia. Ganho no OTA: 66 s → 10 s (6.7×).
 ### Por que mTLS em vez de TLS simples
 
 TLS simples autentica o broker, mas qualquer cliente pode se conectar.
-mTLS autentica os dois lados — atacante precisa do cert de cliente para
+mTLS autentica os dois lados - atacante precisa do cert de cliente para
 publicar no tópico. Adiciona apenas 5 KB de RAM (handshake único, não por
 mensagem).
 
 ### Por que HMAC além de mTLS
 
 mTLS autentica o **canal**, mas o broker (se comprometido) pode injetar
-mensagens. HMAC no payload autentica **a mensagem específica** — mesmo um
+mensagens. HMAC no payload autentica **a mensagem específica** - mesmo um
 broker malicioso não forja imagem válida sem a chave HMAC.
 
 ### Por que decode JPEG em vez de dupla captura no filtro
@@ -1601,7 +1601,7 @@ funcionam out-of-the-box. Kconfig fica como fallback (para dev).
 ### Por que flag volatile em vez de mutex no `g_ota_busy`
 
 Tentar `ota_get_state()` (que pega mutex) em `comm_task` (prio 3, mesmo
-core do `app_main` prio 1) causou deadlock — `app_main` nunca terminava
+core do `app_main` prio 1) causou deadlock - `app_main` nunca terminava
 o boot. Flag `volatile bool`: leitura atômica, sem bloqueio, zero risco.
 
 ---
@@ -1613,7 +1613,7 @@ o boot. Flag `volatile bool`: leitura atômica, sem bloqueio, zero risco.
 | Item da proposta | Status | Onde |
 |------------------|--------|------|
 | **Filtro de qualidade** | ✅ Implementado (thresholds a calibrar) | §11 |
-| **Fila offline** | ⏳ Planejada (Fase 4) | — |
+| **Fila offline** | ⏳ Planejada (Fase 4) | - |
 | **Auth + encryption** | ✅ HMAC-SHA256 + mTLS | §8 |
 | **Interface multitarefa + LED** | ✅ 4 tasks + WS2812 | §12, §16 |
 
@@ -1649,7 +1649,7 @@ o boot. Flag `volatile bool`: leitura atômica, sem bloqueio, zero risco.
 - [ ] Ajustar `MIN_SHARPNESS` para ~200 (após coleta)
 
 **Médio prazo (completar a proposta):**
-- [ ] **Fase 4 — Offline queue** (LittleFS + `esp_littlefs`)
+- [ ] **Fase 4 - Offline queue** (LittleFS + `esp_littlefs`)
   - Partição `storage` de 4 MB em `partitions.csv`
   - Módulo `offline_queue.c/.h`
   - `camera_task` enfileira em vez de descartar quando offline
@@ -1677,18 +1677,18 @@ o boot. Flag `volatile bool`: leitura atômica, sem bloqueio, zero risco.
 
 Se este projeto for avaliado academicamente, os pontos de destaque são:
 
-1. **Arquitetura FreeRTOS real** — 4 tasks, prioridades calibradas, filas,
-   mutex, spinlock, flag volatile — cada mecanismo no contexto correto.
-2. **Máquina de estados pura** — sem I/O, testável no PC, 36 transições
+1. **Arquitetura FreeRTOS real** - 4 tasks, prioridades calibradas, filas,
+   mutex, spinlock, flag volatile - cada mecanismo no contexto correto.
+2. **Máquina de estados pura** - sem I/O, testável no PC, 36 transições
    validadas.
-3. **Camadas de segurança** — WPA2 + mTLS + HMAC, cada uma cobrindo uma
+3. **Camadas de segurança** - WPA2 + mTLS + HMAC, cada uma cobrindo uma
    ameaça diferente.
-4. **Testes de host** — 78 testes encontraram 2 bugs reais antes do flash.
-5. **OTA com rollback** — push e pull, SHA-256, PSRAM-safe, atômico.
-6. **Observabilidade** — `/status` com 20+ métricas, LED de estado, logs por TAG.
-7. **Provisionamento amigável** — portal captive, reset de fábrica por
+4. **Testes de host** - 78 testes encontraram 2 bugs reais antes do flash.
+5. **OTA com rollback** - push e pull, SHA-256, PSRAM-safe, atômico.
+6. **Observabilidade** - `/status` com 20+ métricas, LED de estado, logs por TAG.
+7. **Provisionamento amigável** - portal captive, reset de fábrica por
    botão físico, reconfiguração remota autenticada.
-8. **Otimização empírica** — Wi-Fi power save desligado (250→10 ms),
+8. **Otimização empírica** - Wi-Fi power save desligado (250→10 ms),
    grayscale no sensor (~40% menos banda), XCLK reduzido para 10 MHz
    (integridade de sinal).
 
@@ -1701,7 +1701,7 @@ referência à documentação oficial do IDF/Espressif.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Este projeto está licenciado sob a **MIT License** — veja o arquivo [LICENSE](LICENSE) para os termos completos.
+Este projeto está licenciado sob a **MIT License** - veja o arquivo [LICENSE](LICENSE) para os termos completos.
 
 Copyright (c) 2026 LockMaxxing contributors.
 

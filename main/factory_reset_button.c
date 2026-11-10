@@ -79,8 +79,8 @@ static void factory_reset_button_task(void *arg)
      *
      * We still wait 5 s to ensure Wi-Fi, MQTT, and other tasks have started
      * (stable context). */
-    ESP_LOGI(TAG, "Factory reset button active after %.1f s of boot",
-             FACTORY_RESET_BOOT_DELAY_MS / 1000.0f);
+    ESP_LOGI(TAG, "Factory reset button active after %u s of boot",
+             (unsigned)FACTORY_RESET_BOOT_DELAY_MS / 1000);
     vTaskDelay(pdMS_TO_TICKS(FACTORY_RESET_BOOT_DELAY_MS));
 
     ESP_LOGI(TAG, "Monitoring GPIO%d - hold for %d s to factory reset",

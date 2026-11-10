@@ -1,96 +1,92 @@
 /* =============================================================================
+ * main/tasks.c - FreeRTOS task orchestration and cycle management
+ * =============================================================================
  *
- * Implementa as 4 tasks FreeRTOS e a orquestração do ciclo:
+ * Implements the 4 FreeRTOS tasks and the cycle orchestration:
  *
- *   wifi_mqtt_task → monitora rede, emite NETWORK_READY/NETWORK_DOWN
- *   camera_task    → atende comandos de captura, entrega frames
- *   comm_task      → máquina de estados, envia imagem, espera resultado
- *   actuator_task  → executa as sequências APROVADO/REPROVADO
+ *   wifi_mqtt_task -> monitors the network, emits NETWORK_READY / NETWORK_DOWN
+ *   camera_task    -> handles capture commands, delivers frames
+ *   comm_task      -> state machine, sends the image, waits for the result
+ *   actuator_task  -> runs the APPROVED / REJECTED sequences
  *
- * PARTE 1/3: includes, tipos internos, filas/tasks estáticas, callback MQTT,
- *            contexto da comm_task, forward declarations.
- * PARTE 2/3: wifi_mqtt_task, camera_task, actuator_task.
- * PARTE 3/3: comm_task, do_send_chunked, on_enter_state, process_comm_msg,
- *            tasks_start_all, tasks_trigger_capture, tasks_get_queue_stats.
- *
- * Compatível com ESP-IDF 6.1.0 / target esp32s3.
+ * Compatible with ESP-IDF 6.1.0 / target esp32s3.
  * ========================================================================== */
 
-#include <stdio.h>
-#include <string.h>
-#include <stdint.h>
+/* Native dependencies */
 #include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
 
-#include "esp_log.h"
+/* ESP-IDF dependencies */
 #include "esp_err.h"
-#include "esp_camera.h" 
-
+#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
 #include "freertos/queue.h"
-#include "freertos/event_groups.h"
+#include "freertos/task.h"
 
-#include "config.h"
-#include "tasks.h"
-#include "state_machine.h"
-#include "camera.h"
-#include "wifi.h"
-#include "mqtt.h"
+/* Project dependencies */
 #include "actuators.h"
-#include "ota.h"
-#include "led_status.h"
-#include "quality_filter.h"
+#include "camera.h"
+#include "config.h"
 #include "hmac_auth.h"
+#include "led_status.h"
+#include "mqtt.h"
+#include "ota.h"
+#include "quality_filter.h"
+#include "state_machine.h"
 #include "stats.h"
+#include "tasks.h"
+#include "wifi.h"
 
-/* Timeouts específicos deste módulo (não em config.h para não poluir) */
-#define TASKS_APPLY_TIMEOUT_MS      8000    /* actuator_task: 3s típ. + margem */
-#define TASKS_ERROR_RECOVERY_MS     3000    /* delay antes de ERROR → IDLE    */
+/* Timeouts specific to this module (kept out of config.h to avoid clutter) */
+#define TASKS_APPLY_TIMEOUT_MS      8000    /* actuator_task: ~3 s typ. + margin */
+#define TASKS_ERROR_RECOVERY_MS     3000    /* delay before ERROR -> IDLE       */
 
 static const char *TAG = CONFIG_LOG_TAG_TASKS;
 
-/* Retorna true se OTA está ativamente usando a rede/flash. */
+/* Returns true if OTA is actively using network/flash. */
 static inline bool is_ota_busy(void)
 {
-    return g_ota_busy;    /* leitura atômica de flag volatile — não bloqueia */
+    return g_ota_busy;   /* atomic read of a volatile flag - non-blocking */
 }
 
 /* =============================================================================
- * Tipos internos
+ * Internal types
  * ============================================================================= */
 
 /*
- * Comando para camera_task. Por enquanto sem campos — o comando é apenas
- * "capture agora". Mantemos struct (e não um simple int) para permitir
- * adicionar parâmetros no futuro (ex: resolução por comando) sem quebrar
- * a fila.
+ * Command for camera_task. Currently has no fields - the command is just
+ * "capture now". We keep a struct (rather than a simple int) so that
+ * parameters can be added in the future (e.g., per-command resolution)
+ * without breaking the queue.
  */
 typedef struct {
     uint32_t reserved;
 } camera_cmd_t;
 
 /*
- * Tipos de mensagem que fluem para a comm_task.
+ * Message types that flow to comm_task.
  */
 typedef enum {
-    COMM_MSG_NETWORK_READY,   /* wifi e mqtt conectados                   */
-    COMM_MSG_NETWORK_DOWN,    /* wifi ou mqtt caiu                        */
-    COMM_MSG_CAMERA_FRAME,    /* data.frame = frame JPEG capturado        */
-    COMM_MSG_CAMERA_FAILED,   /* camera_task não conseguiu capturar       */
-    COMM_MSG_CAMERA_REJECTED, /* camera rejeitou imagem                   */
-    COMM_MSG_RESULT,          /* data.result = resultado vindo do broker  */
-    COMM_MSG_APPLY_DONE,      /* actuator_task terminou a sequência       */
-    COMM_MSG_TRIGGER_CAPTURE, /* trigger externo (tasks_trigger_capture)  */
+    COMM_MSG_NETWORK_READY,   /* wifi and mqtt connected                  */
+    COMM_MSG_NETWORK_DOWN,    /* wifi or mqtt dropped                     */
+    COMM_MSG_CAMERA_FRAME,    /* data.frame = captured JPEG frame         */
+    COMM_MSG_CAMERA_FAILED,   /* camera_task could not capture            */
+    COMM_MSG_CAMERA_REJECTED, /* camera rejected the image                */
+    COMM_MSG_RESULT,          /* data.result = result from the broker     */
+    COMM_MSG_APPLY_DONE,      /* actuator_task finished the sequence      */
+    COMM_MSG_TRIGGER_CAPTURE, /* external trigger (tasks_trigger_capture) */
 } comm_msg_type_t;
 
 /*
- * Mensagem unificada da fila s_comm_msg_queue.
+ * Unified message on the s_comm_msg_queue.
  *
- * Todos os produtores (wifi_mqtt_task, camera_task, actuator_task, o
- * callback do MQTT, e tasks_trigger_capture) escrevem aqui. A comm_task
- * é o único consumidor. O union carrega apenas os campos relevantes
- * ao type — memória do union = memória do maior membro (o ponteiro
- * de frame, 4 bytes + padding + os campos de result).
+ * All producers (wifi_mqtt_task, camera_task, actuator_task, the MQTT
+ * callback, and tasks_trigger_capture) write here. comm_task is the only
+ * consumer. The union only carries the fields relevant to `type` -
+ * union size = size of the largest member (the rejection struct,
+ * ~16 bytes on ESP32-S3, dominates over the pointer/frame and the
+ * result pair).
  */
 typedef struct {
     comm_msg_type_t type;
@@ -101,29 +97,28 @@ typedef struct {
         } result;
         camera_frame_t *frame;
         struct {
-            quality_result_t reason;
+            quality_result_t  reason;
             quality_metrics_t metrics;
-        } rejection;   /* ← NOVO */
+        } rejection;
     } data;
 } comm_msg_t;
 
 /*
- * Comando para actuator_task.
+ * Command for actuator_task.
  */
 typedef struct {
     actuator_result_t result;
 } actuator_cmd_t;
 
 /*
- * Estado interno da comm_task.
+ * Internal state of comm_task.
  *
- * Cada campo tem propósito específico:
- *   last_capture_tick : quando entramos em IDLE (para contar o intervalo)
- *   wait_start_tick   : quando entramos em WAITING (para o timeout)
- *   error_start_tick  : quando entramos em ERROR  (para a recuperação)
- *   last_state        : para detectar transições no início de cada iteração
- *   pending_frame     : frame capturado, aguardando envio (SENDING)
- *   pending_image_id  : ID dessa imagem (para correlacionar o resultado)
+ * Each field has a specific purpose:
+ *   state_start_tick        : when we entered the current state
+ *   last_state              : to detect transitions at the top of each iteration
+ *   pending_frame           : captured frame, awaiting send (SENDING)
+ *   pending_image_id        : image ID (to correlate with the result)
+ *   pending_apply_approved  : decided result, consumed by on_enter_state(APPLYING)
  */
 typedef struct {
     TickType_t       state_start_tick;
@@ -134,11 +129,11 @@ typedef struct {
 } comm_task_ctx_t;
 
 /* =============================================================================
- * Filas estáticas
+ * Static queues
  * =============================================================================
  *
- * Cada fila usa xQueueCreateStatic: um StaticQueue_t + um buffer de
- * armazenamento. Tamanho exato: N itens × sizeof(item). Zero malloc.
+ * Each queue uses xQueueCreateStatic: a StaticQueue_t + a storage buffer.
+ * Exact size: N items * sizeof(item). Zero malloc.
  * ========================================================================== */
 
 static StaticQueue_t s_camera_cmd_queue_static;
@@ -154,12 +149,12 @@ static uint8_t       s_actuator_cmd_storage[TASKS_ACTUATOR_CMD_QUEUE_LEN * sizeo
 static QueueHandle_t s_actuator_cmd_queue = NULL;
 
 /* =============================================================================
- * Tasks estáticas
+ * Static tasks
  * =============================================================================
  *
- * Cada task usa xTaskCreateStaticPinnedToCore: um StaticTask_t + um array
- * de StackType_t (que é uint8_t na prática). Tamanho em bytes dividido
- * por sizeof(StackType_t) para o número de "palavras" da pilha.
+ * Each task uses xTaskCreateStaticPinnedToCore: a StaticTask_t + a
+ * StackType_t array (StackType_t is uint8_t in ESP-IDF). Stack size in
+ * bytes divided by sizeof(StackType_t) yields the number of stack slots.
  * ========================================================================== */
 
 static StaticTask_t s_wifi_mqtt_task_static;
@@ -175,16 +170,16 @@ static StaticTask_t s_actuator_task_static;
 static StackType_t  s_actuator_stack[CONFIG_TASK_ACTUATOR_STACK / sizeof(StackType_t)];
 
 /* =============================================================================
- * Estado compartilhado do módulo
+ * Module shared state
  * ========================================================================== */
 
-/* Flag de inicialização (tasks_start_all é idempotente). */
+/* Initialization flag (tasks_start_all is idempotent). */
 static bool s_started = false;
 
-/* Contador monotônico de IDs de imagem (1, 2, 3, …). Reset no reboot. */
+/* Monotonic image ID counter (1, 2, 3, ...). Reset on reboot. */
 static uint32_t s_next_image_id = 1;
 
-/* Contexto persistente da comm_task. Só comm_task lê/escreve. */
+/* Persistent comm_task context. Only comm_task reads/writes. */
 static comm_task_ctx_t s_comm_ctx = {
     .state_start_tick       = 0,
     .last_state             = SM_STATE_INIT,
@@ -194,23 +189,24 @@ static comm_task_ctx_t s_comm_ctx = {
 };
 
 /* =============================================================================
- * Callback MQTT (roda na task interna do esp-mqtt)
+ * MQTT callback (runs on the esp-mqtt internal task)
  * =============================================================================
  *
- * REGRA DE OURO: este callback NÃO bloqueia. Só enfileira e retorna.
- * Se bloquear, trava a recepção de mensagens MQTT inteira (incluindo
- * PUBACK, PINGRESP, etc), causando desconexão por keepalive.
+ * GOLDEN RULE: this callback does NOT block. It only enqueues and returns.
+ * Blocking here would freeze the entire MQTT receive path (including
+ * PUBACK, PINGRESP, etc.), causing keepalive disconnection.
  *
- * O uso de xQueueSend(..., 0) é intencional: timeout zero. Se a fila
- * estiver cheia (improvável com TASKS_COMM_MSG_QUEUE_LEN=10), o resultado
- * é perdido — e a comm_task eventualmente vai dar timeout em WAITING.
- * Isso é preferível a bloquear o esp-mqtt.
+ * The xQueueSend(..., 0) call is intentional: zero timeout. If the queue
+ * is full (unlikely with TASKS_COMM_MSG_QUEUE_LEN=10), the result is lost -
+ * and comm_task will eventually time out in WAITING. This is preferable to
+ * blocking esp-mqtt.
  * ========================================================================== */
 
 static void on_mqtt_result(uint32_t image_id, mqtt_result_t result)
 {
-    if (s_comm_msg_queue == NULL) {
-        ESP_LOGW(TAG, "MQTT callback sem fila inicializada (bug?)");
+    if(s_comm_msg_queue == NULL)
+    {
+        ESP_LOGW(TAG, "MQTT callback without an initialized queue (bug?)");
         return;
     }
 
@@ -222,57 +218,66 @@ static void on_mqtt_result(uint32_t image_id, mqtt_result_t result)
         },
     };
 
-    if (xQueueSend(s_comm_msg_queue, &msg, 0) != pdTRUE) {
-        ESP_LOGW(TAG, "Fila comm cheia — resultado descartado "
+    if(xQueueSend(s_comm_msg_queue, &msg, 0) != pdTRUE)
+    {
+        ESP_LOGW(TAG, "Comm queue full - result dropped "
                       "(image_id=%u, %s)",
                  (unsigned)image_id,
-                 msg.data.result.approved ? "APROVADO" : "REPROVADO");
+                 (msg.data.result.approved) ? ("APPROVED") : ("REJECTED"));
     }
 }
 
 /* =============================================================================
- * wifi_mqtt_task — monitora rede, emite NETWORK_READY / NETWORK_DOWN
+ * wifi_mqtt_task - monitors the network, emits NETWORK_READY / NETWORK_DOWN
  * =============================================================================
  *
- * Polling a cada 500 ms:
- *   - Lê wifi_is_connected() e mqtt_is_connected() (retorno rápido, só
- *     consulta event group).
- *   - Se o estado combinado (wifi && mqtt) mudou desde a última iteração,
- *     enfileira NETWORK_READY ou NETWORK_DOWN.
+ * Polls every 500 ms:
+ *   - Reads wifi_is_connected() and mqtt_is_connected() (fast; only reads
+ *     the event group).
+ *   - If the combined state (wifi && mqtt) changed since the last iteration,
+ *     enqueues NETWORK_READY or NETWORK_DOWN.
  *
- * Não reconecta nada — a reconexão é feita automaticamente por wifi.c
- * (backoff exponencial) e mqtt.c (reconnect automático do esp-mqtt).
- * Este task é apenas um "sensor de estado" para a comm_task.
+ * Does not reconnect anything - reconnection is handled automatically by
+ * wifi.c (exponential backoff) and mqtt.c (auto-reconnect from esp-mqtt).
+ * This task is only a "state sensor" for comm_task.
  * ========================================================================== */
 
 static void wifi_mqtt_task(void *arg)
 {
     (void)arg;
 
-    ESP_LOGI(TAG, "wifi_mqtt_task iniciada (core %d)", (int)xPortGetCoreID());
+    ESP_LOGI(TAG, "wifi_mqtt_task started (core %d)", (int)xPortGetCoreID());
 
     bool was_up = false;
 
-    while (true) {
+    while(true)
+    {
         bool wifi_ok = wifi_is_connected();
         bool mqtt_ok = mqtt_is_connected();
         bool now_up  = wifi_ok && mqtt_ok;
 
-        if (now_up != was_up) {
+        if(now_up != was_up)
+        {
             comm_msg_t msg = {
-                .type = now_up ? COMM_MSG_NETWORK_READY : COMM_MSG_NETWORK_DOWN,
+                .type = (now_up) ? (COMM_MSG_NETWORK_READY)
+                                 : (COMM_MSG_NETWORK_DOWN),
             };
 
-            /* Timeout zero: nunca bloqueia o monitor. Se a fila estiver
-             * cheia, perdemos o evento — mas o próximo poll (500ms) vai
-             * reenviar se o estado continuar divergente. */
-            if (xQueueSend(s_comm_msg_queue, &msg, 0) != pdTRUE) {
-                ESP_LOGW(TAG, "Fila comm cheia — evento de rede perdido");
-            } else if (now_up) {
-                ESP_LOGI(TAG, "Rede UP (wifi=%d, mqtt=%d)",
+            /* Zero timeout: never blocks the monitor. If the queue is full,
+             * the event is lost - but the next poll (500 ms) will resend
+             * if the state is still divergent. */
+            if(xQueueSend(s_comm_msg_queue, &msg, 0) != pdTRUE)
+            {
+                ESP_LOGW(TAG, "Comm queue full - network event lost");
+            }
+            else if(now_up)
+            {
+                ESP_LOGI(TAG, "Network UP (wifi=%d, mqtt=%d)",
                          (int)wifi_ok, (int)mqtt_ok);
-            } else {
-                ESP_LOGW(TAG, "Rede DOWN (wifi=%d, mqtt=%d)",
+            }
+            else
+            {
+                ESP_LOGW(TAG, "Network DOWN (wifi=%d, mqtt=%d)",
                          (int)wifi_ok, (int)mqtt_ok);
             }
 
@@ -284,61 +289,67 @@ static void wifi_mqtt_task(void *arg)
 }
 
 /* =============================================================================
- * camera_task — atende comandos de captura, entrega frames
+ * camera_task - handles capture commands, delivers frames
  * =============================================================================
  *
- * Bloqueia em s_camera_cmd_queue. Para cada comando recebido:
- *   1. Chama camera_capture() (bloqueante; ~50-200ms típico em SVGA).
- *   2. Em sucesso, enfileira COMM_MSG_CAMERA_FRAME com o ponteiro.
- *   3. Em falha, enfileira COMM_MSG_CAMERA_FAILED.
+ * Blocks on s_camera_cmd_queue. For each received command:
+ *   1. Calls camera_capture() (blocking; ~50-200 ms typical at SVGA).
+ *   2. On success, enqueues COMM_MSG_CAMERA_FRAME with the pointer.
+ *   3. On failure, enqueues COMM_MSG_CAMERA_FAILED.
  *
- * OWNERSHIP DO FRAME:
- *   - Em sucesso E xQueueSend OK    → ownership passa para comm_task.
- *   - Em sucesso E xQueueSend FALHA → camera_task DEVE liberar o frame
- *     com camera_release() (senão vaza ~40KB de PSRAM por falha).
- *   - Em falha da captura           → não há frame para liberar.
+ * FRAME OWNERSHIP:
+ *   - On success AND xQueueSend OK    -> ownership moves to comm_task.
+ *   - On success AND xQueueSend FAILS -> camera_task MUST release the
+ *     frame via camera_release() (otherwise ~40 KB of PSRAM leaks per
+ *     failure).
+ *   - On capture failure              -> no frame to release.
  * ========================================================================== */
 
 static void camera_task(void *arg)
 {
     (void)arg;
 
-    ESP_LOGI(TAG, "camera_task iniciada (core %d)", (int)xPortGetCoreID());
+    ESP_LOGI(TAG, "camera_task started (core %d)", (int)xPortGetCoreID());
 
-    while (true) {
+    while(true)
+    {
         camera_cmd_t cmd;
-        if (xQueueReceive(s_camera_cmd_queue, &cmd, portMAX_DELAY) != pdTRUE) {
-            continue;
-        }
 
-        ESP_LOGI(TAG, "Capturando frame...");
+        if(xQueueReceive(s_camera_cmd_queue, &cmd, portMAX_DELAY) != pdTRUE)
+            continue;
+
+        ESP_LOGI(TAG, "Capturing frame...");
 
         camera_frame_t *frame = NULL;
         esp_err_t err = camera_capture(&frame);
 
-        if (err != ESP_OK || frame == NULL) {
-            ESP_LOGE(TAG, "Captura falhou: %s", esp_err_to_name(err));
+        if(err != ESP_OK || frame == NULL)
+        {
+            ESP_LOGE(TAG, "Capture failed: %s", esp_err_to_name(err));
             stats_set_last_error("CAPTURE_FAILED");
+
             comm_msg_t msg = { .type = COMM_MSG_CAMERA_FAILED };
-            if (xQueueSend(s_comm_msg_queue, &msg, pdMS_TO_TICKS(100)) != pdTRUE) {
-                ESP_LOGW(TAG, "Fila cheia — falha perdida");
-            }
+
+            if(xQueueSend(s_comm_msg_queue, &msg, pdMS_TO_TICKS(100)) != pdTRUE)
+                ESP_LOGW(TAG, "Queue full - failure lost");
+
             continue;
         }
 
 #if CONFIG_LOCKMAXXING_QUALITY_FILTER_ENABLED
-        /* Analisa o JPEG efetivo (o mesmo que seria enviado) */
+        /* Analyze the effective JPEG (the same one that will be sent) */
         quality_metrics_t metrics;
         quality_result_t result = quality_analyze_jpeg(frame->buf, frame->len,
                                                        &metrics);
 
         stats_inc_captured();
-        
-        if (result != QUALITY_OK) {
+
+        if(result != QUALITY_OK)
+        {
             stats_inc_rejected_quality();
             stats_set_last_error(quality_result_name(result));
 
-            ESP_LOGW(TAG, "Frame rejeitado: %s", quality_result_name(result));
+            ESP_LOGW(TAG, "Frame rejected: %s", quality_result_name(result));
             camera_release(frame);
 
             comm_msg_t msg = {
@@ -348,21 +359,23 @@ static void camera_task(void *arg)
                     .metrics = metrics,
                 },
             };
-            if (xQueueSend(s_comm_msg_queue, &msg, pdMS_TO_TICKS(100)) != pdTRUE) {
-                ESP_LOGW(TAG, "Fila cheia — rejeição perdida");
-            }
+
+            if(xQueueSend(s_comm_msg_queue, &msg, pdMS_TO_TICKS(100)) != pdTRUE)
+                ESP_LOGW(TAG, "Queue full - rejection lost");
+
             continue;
         }
 
-        /* Se passou no filtro, registra métricas */
+        /* If it passed the filter, record the metrics */
         stats_record_quality(metrics.brightness, metrics.sharpness);
-        ESP_LOGI(TAG, "Frame aprovado: %u bytes (brilho=%.1f, nitidez=%.1f)",
-                 (unsigned)frame->len,
+        ESP_LOGI(TAG, "Frame approved: %zu bytes (brightness=%.1f, "
+                      "sharpness=%.1f)",
+                 frame->len,
                  metrics.brightness, metrics.sharpness);
 #else
-        ESP_LOGI(TAG, "Frame capturado: %u×%u, %u bytes",
-                 (unsigned)frame->width, (unsigned)frame->height,
-                 (unsigned)frame->len);
+        ESP_LOGI(TAG, "Frame captured: %zux%zu, %zu bytes",
+                 frame->width, frame->height,
+                 frame->len);
 
         stats_inc_captured();
 #endif
@@ -371,152 +384,168 @@ static void camera_task(void *arg)
             .type = COMM_MSG_CAMERA_FRAME,
             .data.frame = frame,
         };
-        if (xQueueSend(s_comm_msg_queue, &msg, pdMS_TO_TICKS(100)) != pdTRUE) {
-            ESP_LOGW(TAG, "Fila cheia — frame descartado");
+
+        if(xQueueSend(s_comm_msg_queue, &msg, pdMS_TO_TICKS(100)) != pdTRUE)
+        {
+            ESP_LOGW(TAG, "Queue full - frame dropped");
             camera_release(frame);
         }
     }
 }
 
 /* =============================================================================
- * actuator_task — executa sequências APROVADO/REPROVADO
+ * actuator_task - runs APPROVED / REJECTED sequences
  * =============================================================================
  *
- * Bloqueia em s_actuator_cmd_queue. Para cada comando:
- *   1. Chama actuators_apply_result() — bloqueia ~3 s.
- *   2. Notifica comm_task com COMM_MSG_APPLY_DONE.
+ * Blocks on s_actuator_cmd_queue. For each command:
+ *   1. Calls actuators_apply_result() - blocks for ~3 s.
+ *   2. Notifies comm_task with COMM_MSG_APPLY_DONE.
  *
- * O bloqueio de 3 s é intencional: enquanto a sequência roda, a comm_task
- * está em APPLYING aguardando APPLY_DONE, e nenhuma outra task depende
- * desta. O vTaskDelay interno de actuators_apply_result libera a CPU.
+ * The 3 s block is intentional: while the sequence runs, comm_task is in
+ * APPLYING waiting for APPLY_DONE, and no other task depends on this one.
+ * The internal vTaskDelay of actuators_apply_result releases the CPU.
  *
- * Sobre falha em actuators_apply_result:
- *   Mesmo em falha, enviamos APPLY_DONE. Isso força a máquina de estados
- *   a sair de APPLYING e voltar a IDLE — melhor do que travar aguardando
- *   um timeout que não existe no estado APPLYING. O erro fica registrado
- *   no log e no estado interno do módulo actuators.
+ * About failures in actuators_apply_result:
+ *   Even on failure, we send APPLY_DONE. This forces the state machine to
+ *   leave APPLYING and return to IDLE - better than waiting forever on a
+ *   timeout that does not exist for APPLYING. The error is logged and kept
+ *   in the actuators module's internal state.
  * ========================================================================== */
 
 static void actuator_task(void *arg)
 {
     (void)arg;
 
-    ESP_LOGI(TAG, "actuator_task iniciada (core %d)", (int)xPortGetCoreID());
+    ESP_LOGI(TAG, "actuator_task started (core %d)", (int)xPortGetCoreID());
 
-    while (true) {
+    while(true)
+    {
         actuator_cmd_t cmd;
-        if (xQueueReceive(s_actuator_cmd_queue, &cmd, portMAX_DELAY) != pdTRUE) {
-            continue;
-        }
 
-        ESP_LOGI(TAG, "Aplicando resultado: %s",
-                 cmd.result == ACTUATOR_RESULT_APPROVED ? "APROVADO" : "REPROVADO");
+        if(xQueueReceive(s_actuator_cmd_queue, &cmd, portMAX_DELAY) != pdTRUE)
+            continue;
+
+        ESP_LOGI(TAG, "Applying result: %s",
+                 (cmd.result == ACTUATOR_RESULT_APPROVED)
+                 ? ("APPROVED")
+                 : ("REJECTED"));
 
         esp_err_t err = actuators_apply_result(cmd.result);
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "actuators_apply_result falhou: %s",
+
+        if(err != ESP_OK)
+        {
+            ESP_LOGE(TAG, "actuators_apply_result failed: %s",
                      esp_err_to_name(err));
-            /* Segue para enviar APPLY_DONE — ver comentário acima. */
+            /* Proceeds to send APPLY_DONE - see the comment above. */
         }
 
         comm_msg_t msg = { .type = COMM_MSG_APPLY_DONE };
-        if (xQueueSend(s_comm_msg_queue, &msg, pdMS_TO_TICKS(100)) != pdTRUE) {
-            ESP_LOGW(TAG, "Fila comm cheia — APPLY_DONE perdido");
-            /* comm_task vai detectar timeout em APPLYING (se houver)
-             * ou continuar aguardando — a próxima ação só acontece
-             * após APPLY_DONE, então este caso não deve ocorrer na
-             * prática: a fila tem 10 slots e o único produtor nesse
-             * momento é esta task. */
+
+        if(xQueueSend(s_comm_msg_queue, &msg, pdMS_TO_TICKS(100)) != pdTRUE)
+        {
+            ESP_LOGW(TAG, "Comm queue full - APPLY_DONE lost");
+            /* comm_task will detect a timeout in APPLYING (if any) or
+             * continue waiting - the next action only happens after
+             * APPLY_DONE, so this case should not occur in practice: the
+             * queue has 10 slots and the only producer at this moment is
+             * this task. */
         }
     }
 }
 
 /* =============================================================================
- * do_send_chunked — publica a imagem inteira
+ * do_send_chunked - publishes the entire image
  * =============================================================================
  *
- * OWNERSHIP: pending_frame é liberado em TODOS os caminhos antes do
- * sm_process_event() final. Se o publish falhar no meio, os chunks já
- * enviados ficam órfãos no servidor — mas o próximo ciclo envia um novo
- * image_id e o servidor descarta o incompleto por timeout.
+ * OWNERSHIP: pending_frame is released on ALL paths before the final
+ * sm_process_event(). If a publish fails midway, the chunks already sent
+ * are orphaned on the server - but the next cycle sends a new image_id
+ * and the server drops the incomplete one by timeout.
  * ========================================================================== */
 
 static void do_send_chunked(comm_task_ctx_t *ctx)
 {
-    if (ctx->pending_frame == NULL) {
-        ESP_LOGE(TAG, "do_send_chunked() sem pending_frame — abortando");
+    if(ctx->pending_frame == NULL)
+    {
+        ESP_LOGE(TAG, "do_send_chunked() without pending_frame - aborting");
         sm_process_event(SM_EVENT_SEND_FAILED);
         return;
     }
 
     camera_frame_t *frame    = ctx->pending_frame;
     uint32_t        image_id = s_next_image_id++;
-    uint16_t total_chunks    = (uint16_t)((frame->len + CONFIG_MQTT_CHUNK_SIZE - 1)
-                                          / CONFIG_MQTT_CHUNK_SIZE);
+    uint16_t        total_chunks =
+        (uint16_t)((frame->len + CONFIG_MQTT_CHUNK_SIZE - 1) / CONFIG_MQTT_CHUNK_SIZE);
 
     ctx->pending_image_id = image_id;
 
-    ESP_LOGI(TAG, "Enviando imagem id=%u: %u bytes, %u chunks",
-             (unsigned)image_id, (unsigned)frame->len,
-             (unsigned)total_chunks);
-
-    ctx->pending_image_id = image_id;
-
-    ESP_LOGI(TAG, "Enviando imagem id=%u: %u bytes, %u chunks%s",
+    ESP_LOGI(TAG, "Sending image id=%u: %u bytes, %u chunks%s",
              (unsigned)image_id, (unsigned)frame->len,
              (unsigned)total_chunks,
-             hmac_auth_is_enabled() ? " (assinada)" : "");
+             (hmac_auth_is_enabled()) ? (" (signed)") : (""));
 
-    /* Calcula HMAC se habilitado */
+    /* Compute the HMAC if enabled */
     char hmac_hex[65] = {0};
-    if (hmac_auth_is_enabled()) {
+
+    if(hmac_auth_is_enabled())
+    {
         esp_err_t hres = hmac_sign_image(image_id, frame->len, total_chunks,
                                          frame->buf, frame->len, hmac_hex);
-        if (hres != ESP_OK) {
-            ESP_LOGE(TAG, "Falha ao assinar imagem: %s", esp_err_to_name(hres));
-            /* Segue sem assinatura — servidor decide se rejeita */
+
+        if(hres != ESP_OK)
+        {
+            ESP_LOGE(TAG, "Failed to sign image: %s", esp_err_to_name(hres));
+            /* Continues without signature - server decides whether to reject */
             hmac_hex[0] = '\0';
         }
     }
 
-    /* 1) Request com metadados (agora com HMAC se configurado) */
-    esp_err_t err = mqtt_publish_request(image_id, frame->len, total_chunks, hmac_hex);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "mqtt_publish_request falhou: %s", esp_err_to_name(err));
+    /* 1) Request with metadata (now with HMAC if configured) */
+    esp_err_t err = mqtt_publish_request(image_id, frame->len, total_chunks,
+                                         hmac_hex);
+
+    if(err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "mqtt_publish_request failed: %s", esp_err_to_name(err));
         goto fail;
     }
 
     /* 2) Chunks */
-    for (uint16_t i = 0; i < total_chunks; i++) {
-        /* Se OTA começou no meio do envio, aborta o resto. */
-        if (is_ota_busy()) {
-            ESP_LOGW(TAG, "OTA começou no meio do envio (chunk %u/%u) — abortando",
+    for(uint16_t i = 0; i < total_chunks; i++)
+    {
+        /* If OTA started mid-send, abort the rest. */
+        if(is_ota_busy())
+        {
+            ESP_LOGW(TAG, "OTA started mid-send (chunk %u/%u) - aborting",
                      (unsigned)(i + 1), (unsigned)total_chunks);
             goto fail;
         }
 
         size_t offset    = (size_t)i * CONFIG_MQTT_CHUNK_SIZE;
         size_t remaining = frame->len - offset;
-        size_t chunk_len = (remaining > CONFIG_MQTT_CHUNK_SIZE) ? (CONFIG_MQTT_CHUNK_SIZE) : (remaining);
+        size_t chunk_len = (remaining > CONFIG_MQTT_CHUNK_SIZE)
+                           ? (CONFIG_MQTT_CHUNK_SIZE)
+                           : (remaining);
 
         err = mqtt_publish_chunk(image_id, i, total_chunks,
                                  frame->buf + offset, chunk_len);
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "mqtt_publish_chunk %u/%u falhou: %s",
+
+        if(err != ESP_OK)
+        {
+            ESP_LOGE(TAG, "mqtt_publish_chunk %u/%u failed: %s",
                      (unsigned)(i + 1), (unsigned)total_chunks,
                      esp_err_to_name(err));
             goto fail;
         }
 
-        /* A cada 5 chunks, cede CPU — evita monopolizar o Core 0 por
-         * muito tempo, o que atrasaria wifi_mqtt_task e o próprio
-         * esp-mqtt de processar seus eventos. */
-        if ((i % 5) == 4) {
+        /* Every 5 chunks, yield the CPU - avoids monopolizing Core 0 for
+         * too long, which would delay wifi_mqtt_task and esp-mqtt itself
+         * from processing its events. */
+        if((i % 5) == 4)
             taskYIELD();
-        }
     }
 
-    ESP_LOGI(TAG, "Imagem id=%u enviada com sucesso", (unsigned)image_id);
+    ESP_LOGI(TAG, "Image id=%u sent successfully", (unsigned)image_id);
     stats_inc_sent();
     camera_release(frame);
     ctx->pending_frame = NULL;
@@ -532,200 +561,221 @@ fail:
 }
 
 /* =============================================================================
- * on_enter_state — ações de entrada em cada estado
+ * on_enter_state - entry actions per state
  * =============================================================================
  *
- * Chamado por handle_transitions() APÓS state_start_tick já ter sido
- * atualizado. Pode emitir eventos de SM (transições encadeadas) — o
- * chamador (handle_transitions) lida com isso em loop.
+ * Called by handle_transitions() AFTER state_start_tick has already been
+ * updated. May emit SM events (chained transitions) - the caller
+ * (handle_transitions) handles them in a loop.
  * ========================================================================== */
 
 static void on_enter_state(comm_task_ctx_t *ctx, sm_state_t new_state)
 {
     led_status_set(new_state);
-    
-    switch (new_state) {
 
-    case SM_STATE_INIT:
-        /* Nada a fazer — aguarda NETWORK_READY */
-        break;
+    switch(new_state)
+    {
+        case SM_STATE_INIT:
+            /* Nothing to do - waits for NETWORK_READY */
+            break;
 
-    case SM_STATE_IDLE:
-        /* Nada a fazer — o timer de trigger é derivado de state_start_tick
-         * no compute_state_timeout/check_state_timeouts. */
-        break;
+        case SM_STATE_IDLE:
+            /* Nothing to do - the trigger timer is derived from
+             * state_start_tick in compute_state_timeout/check_state_timeouts. */
+            break;
 
-    case SM_STATE_CAPTURING: {
-        /* Enfileira comando de captura para a camera_task */
-        camera_cmd_t cmd = { .reserved = 0 };
-        if (xQueueSend(s_camera_cmd_queue, &cmd, pdMS_TO_TICKS(100)) != pdTRUE) {
-            ESP_LOGE(TAG, "Fila da câmera cheia — não foi possível capturar");
-            sm_process_event(SM_EVENT_CAPTURE_FAILED);
-        }
-        break;
-    }
+        case SM_STATE_CAPTURING:
+        {
+            /* Enqueue a capture command for camera_task */
+            camera_cmd_t cmd = { .reserved = 0 };
 
-    case SM_STATE_SENDING:
-        /* Síncrono — do_send_chunked() transiciona para WAITING ou ERROR
-         * antes de retornar. handle_transitions lida com a nova transição. */
-        do_send_chunked(ctx);
-        break;
+            if(xQueueSend(s_camera_cmd_queue, &cmd, pdMS_TO_TICKS(100)) != pdTRUE)
+            {
+                ESP_LOGE(TAG, "Camera queue full - cannot capture");
+                sm_process_event(SM_EVENT_CAPTURE_FAILED);
+            }
 
-    case SM_STATE_WAITING:
-        /* Nada — apenas aguarda resultado. Timeout via state_start_tick. */
-        break;
-
-    case SM_STATE_APPLYING: {
-        /* Feedback visual imediato via WS2812: verde ou vermelho,
-         * dependendo do resultado que causou a transição. Fica
-         * ativo durante os ~3s da sequência do atuador e volta ao
-         * normal quando a SM transiciona para IDLE. */
-        if (ctx->pending_apply_approved) {
-            led_status_set_raw(0, 200, 0);   /* verde brilhante */
-        } else {
-            led_status_set_raw(200, 0, 0);   /* vermelho brilhante */
+            break;
         }
 
-        actuator_cmd_t cmd = {
-            .result = ctx->pending_apply_approved
-                      ? ACTUATOR_RESULT_APPROVED
-                      : ACTUATOR_RESULT_REJECTED,
-        };
-        if (xQueueSend(s_actuator_cmd_queue, &cmd, pdMS_TO_TICKS(100)) != pdTRUE) {
-            ESP_LOGE(TAG, "Fila do atuador cheia — abortando");
-            sm_process_event(SM_EVENT_ABORT);
-        }
-        break;
-    }
+        case SM_STATE_SENDING:
+            /* Synchronous - do_send_chunked() transitions to WAITING or
+             * ERROR before returning. handle_transitions handles the new
+             * transition. */
+            do_send_chunked(ctx);
+            break;
 
-    case SM_STATE_ERROR:
-        /* Defesa: se por algum motivo ainda temos frame pendente, libera. */
-        if (ctx->pending_frame != NULL) {
-            ESP_LOGW(TAG, "Frame pendente em ERROR — liberando");
-            camera_release(ctx->pending_frame);
-            ctx->pending_frame = NULL;
-        }
-        break;
+        case SM_STATE_WAITING:
+            /* Nothing - just waits for the result. Timeout via
+             * state_start_tick. */
+            break;
 
-    default:
-        break;
+        case SM_STATE_APPLYING:
+        {
+            /* Immediate visual feedback via WS2812: green or red,
+             * depending on the result that caused the transition. Stays
+             * active for the ~3 s of the actuator sequence and returns to
+             * normal when the SM transitions to IDLE. */
+            if(ctx->pending_apply_approved)
+                led_status_set_raw(0, 200, 0);   /* bright green */
+            else
+                led_status_set_raw(200, 0, 0);   /* bright red   */
+
+            actuator_cmd_t cmd = {
+                .result = (ctx->pending_apply_approved)
+                          ? (ACTUATOR_RESULT_APPROVED)
+                          : (ACTUATOR_RESULT_REJECTED),
+            };
+
+            if(xQueueSend(s_actuator_cmd_queue, &cmd, pdMS_TO_TICKS(100)) != pdTRUE)
+            {
+                ESP_LOGE(TAG, "Actuator queue full - aborting");
+                sm_process_event(SM_EVENT_ABORT);
+            }
+
+            break;
+        }
+
+        case SM_STATE_ERROR:
+            /* Defensive: if for some reason we still have a pending frame,
+             * release it. */
+            if(ctx->pending_frame != NULL)
+            {
+                ESP_LOGW(TAG, "Pending frame in ERROR - releasing");
+                camera_release(ctx->pending_frame);
+                ctx->pending_frame = NULL;
+            }
+            break;
+
+        default:
+            break;
     }
 }
 
 /* =============================================================================
- * process_comm_msg — traduz mensagens em eventos da máquina de estados
+ * process_comm_msg - translates messages into state machine events
  * =============================================================================
  *
- * Pode emitir transições. handle_transitions() as processa em seguida.
+ * May emit transitions. handle_transitions() processes them next.
  * ========================================================================== */
 
 static void process_comm_msg(comm_task_ctx_t *ctx, const comm_msg_t *msg)
 {
     sm_state_t state = sm_get_state();
 
-    switch (msg->type) {
-
-    case COMM_MSG_NETWORK_READY:
-        sm_process_event(SM_EVENT_NETWORK_READY);
-        break;
-
-    case COMM_MSG_NETWORK_DOWN:
-        sm_process_event(SM_EVENT_NETWORK_DOWN);
-        break;
-
-    case COMM_MSG_CAMERA_FRAME:
-        /* Só aceita frame se estamos realmente em CAPTURING e sem frame
-         * pendente. Caso contrário, libera — o frame é do contexto que
-         * o produziu, mas não tem consumidor agora. */
-        if (state == SM_STATE_CAPTURING && ctx->pending_frame == NULL) {
-            ctx->pending_frame = msg->data.frame;
-            sm_process_event(SM_EVENT_CAPTURE_OK);
-        } else {
-            ESP_LOGW(TAG, "Frame inesperado (estado=%s, pending=%d) — descarta",
-                     sm_get_state_name(state),
-                     ctx->pending_frame != NULL);
-            camera_release(msg->data.frame);
-        }
-        break;
-
-    case COMM_MSG_CAMERA_FAILED:
-        sm_process_event(SM_EVENT_CAPTURE_FAILED);
-        break;
-
-    case COMM_MSG_CAMERA_REJECTED:
-        ESP_LOGW(TAG, "Frame rejeitado por qualidade (%s) — brilho=%d, nitidez=%d",
-                 quality_result_name(msg->data.rejection.reason),
-                 (int)(msg->data.rejection.metrics.brightness * 10),
-                 (int)(msg->data.rejection.metrics.sharpness * 10));
-        sm_process_event(SM_EVENT_CAPTURE_REJECTED);
-        break;
-
-    case COMM_MSG_RESULT:
-        if (state != SM_STATE_WAITING) {
-            /* Fora de WAITING: descarta. Pode acontecer se o servidor
-             * respondeu atrasado (após timeout) — comportamento correto. */
-            ESP_LOGW(TAG, "Resultado fora de WAITING (estado=%s) — descarta",
-                     sm_get_state_name(state));
+    switch(msg->type)
+    {
+        case COMM_MSG_NETWORK_READY:
+            sm_process_event(SM_EVENT_NETWORK_READY);
             break;
-        }
 
-        if (msg->data.result.image_id != ctx->pending_image_id) {
-            ESP_LOGW(TAG, "Resultado para id=%u, esperando id=%u — inválido",
-                     (unsigned)msg->data.result.image_id,
-                     (unsigned)ctx->pending_image_id);
-            stats_set_last_error("RESULT_INVALID");
-            sm_process_event(SM_EVENT_RESULT_INVALID);
+        case COMM_MSG_NETWORK_DOWN:
+            sm_process_event(SM_EVENT_NETWORK_DOWN);
             break;
-        }
 
-        /* Guarda decisão antes de emitir o evento (on_enter_state(APPLYING)
-         * precisa saber se é approved ou rejected). */
-        stats_set_last_result(msg->data.result.approved);
-        ctx->pending_apply_approved = msg->data.result.approved;
-        sm_process_event(msg->data.result.approved
-                         ? SM_EVENT_RESULT_APPROVED
-                         : SM_EVENT_RESULT_REJECTED);
-        break;
+        case COMM_MSG_CAMERA_FRAME:
+            /* Only accept a frame if we are actually in CAPTURING and
+             * without a pending frame. Otherwise, release - the frame
+             * belongs to the context that produced it, but has no consumer
+             * right now. */
+            if(state == SM_STATE_CAPTURING && ctx->pending_frame == NULL)
+            {
+                ctx->pending_frame = msg->data.frame;
+                sm_process_event(SM_EVENT_CAPTURE_OK);
+            }
+            else
+            {
+                ESP_LOGW(TAG, "Unexpected frame (state=%s, pending=%d) - dropping",
+                         sm_get_state_name(state),
+                         ctx->pending_frame != NULL);
+                camera_release(msg->data.frame);
+            }
+            break;
 
-    case COMM_MSG_APPLY_DONE:
-        sm_process_event(SM_EVENT_APPLY_DONE);
-        break;
+        case COMM_MSG_CAMERA_FAILED:
+            sm_process_event(SM_EVENT_CAPTURE_FAILED);
+            break;
 
-    case COMM_MSG_TRIGGER_CAPTURE:
-        sm_process_event(SM_EVENT_TRIGGER_CAPTURE);
-        break;
+        case COMM_MSG_CAMERA_REJECTED:
+            ESP_LOGW(TAG, "Frame rejected by quality (%s) - "
+                          "brightness=%d, sharpness=%d",
+                     quality_result_name(msg->data.rejection.reason),
+                     (int)(msg->data.rejection.metrics.brightness * 10),
+                     (int)(msg->data.rejection.metrics.sharpness * 10));
+            sm_process_event(SM_EVENT_CAPTURE_REJECTED);
+            break;
 
-    default:
-        ESP_LOGW(TAG, "Mensagem desconhecida: %d", (int)msg->type);
-        break;
+        case COMM_MSG_RESULT:
+            if(state != SM_STATE_WAITING)
+            {
+                /* Outside WAITING: discard. May happen if the server
+                 * replied late (after a timeout) - correct behavior. */
+                ESP_LOGW(TAG, "Result outside WAITING (state=%s) - dropping",
+                         sm_get_state_name(state));
+                break;
+            }
+
+            if(msg->data.result.image_id != ctx->pending_image_id)
+            {
+                ESP_LOGW(TAG, "Result for id=%u, expected id=%u - invalid",
+                         (unsigned)msg->data.result.image_id,
+                         (unsigned)ctx->pending_image_id);
+                stats_set_last_error("RESULT_INVALID");
+                sm_process_event(SM_EVENT_RESULT_INVALID);
+                break;
+            }
+
+            /* Store the decision before emitting the event
+             * (on_enter_state(APPLYING) needs to know whether it is
+             * approved or rejected). */
+            stats_set_last_result(msg->data.result.approved);
+            ctx->pending_apply_approved = msg->data.result.approved;
+            sm_process_event((msg->data.result.approved)
+                             ? (SM_EVENT_RESULT_APPROVED)
+                             : (SM_EVENT_RESULT_REJECTED));
+            break;
+
+        case COMM_MSG_APPLY_DONE:
+            sm_process_event(SM_EVENT_APPLY_DONE);
+            break;
+
+        case COMM_MSG_TRIGGER_CAPTURE:
+            sm_process_event(SM_EVENT_TRIGGER_CAPTURE);
+            break;
+
+        default:
+            ESP_LOGW(TAG, "Unknown message: %d", (int)msg->type);
+            break;
     }
 }
 
 /* =============================================================================
- * handle_transitions — consome transições pendentes
+ * handle_transitions - consumes pending transitions
  * =============================================================================
  *
- * Executa on_enter_state() para cada transição. Se on_enter_state()
- * emitir mais transições (ex: SENDING → WAITING via do_send_chunked),
- * o loop continua, atualizando state_start_tick antes de cada
- * on_enter_state. safety=5 protege contra loop infinito.
+ * Runs on_enter_state() for each transition. If on_enter_state() emits
+ * more transitions (e.g., SENDING -> WAITING via do_send_chunked), the
+ * loop continues, updating state_start_tick before each on_enter_state.
+ * safety=5 protects against infinite loops.
  * ========================================================================== */
 
 static void handle_transitions(comm_task_ctx_t *ctx)
 {
     int safety = 5;
 
-    while (sm_get_state() != ctx->last_state) {
-        if (safety-- <= 0) {
-            ESP_LOGE(TAG, "Loop de transições não convergiu — forçando ERROR");
+    while(sm_get_state() != ctx->last_state)
+    {
+        if(safety-- <= 0)
+        {
+            ESP_LOGE(TAG, "Transition loop did not converge - forcing ERROR");
             sm_process_event(SM_EVENT_ABORT);
-            ctx->last_state = sm_get_state();
+            ctx->last_state       = sm_get_state();
             ctx->state_start_tick = xTaskGetTickCount();
             return;
         }
 
         sm_state_t new_state = sm_get_state();
-        ctx->last_state = new_state;
+        ctx->last_state       = new_state;
         ctx->state_start_tick = xTaskGetTickCount();
         on_enter_state(ctx, new_state);
     }
@@ -741,27 +791,33 @@ static TickType_t compute_state_timeout(comm_task_ctx_t *ctx)
     TickType_t elapsed = now - ctx->state_start_tick;
     TickType_t timeout_ticks;
 
-    switch (sm_get_state()) {
-    case SM_STATE_IDLE:
-        timeout_ticks = pdMS_TO_TICKS(CONFIG_LOCKMAXXING_CAPTURE_INTERVAL_MS);
-        break;
-    case SM_STATE_CAPTURING:
-        timeout_ticks = pdMS_TO_TICKS(CONFIG_CAMERA_CAPTURE_TIMEOUT_MS);
-        break;
-    case SM_STATE_WAITING:
-        timeout_ticks = pdMS_TO_TICKS(CONFIG_MQTT_RESULT_TIMEOUT_MS);
-        break;
-    case SM_STATE_APPLYING:
-        timeout_ticks = pdMS_TO_TICKS(TASKS_APPLY_TIMEOUT_MS);
-        break;
-    case SM_STATE_ERROR:
-        timeout_ticks = pdMS_TO_TICKS(TASKS_ERROR_RECOVERY_MS);
-        break;
-    default:
-        return portMAX_DELAY;
+    switch(sm_get_state())
+    {
+        case SM_STATE_IDLE:
+            timeout_ticks = pdMS_TO_TICKS(CONFIG_LOCKMAXXING_CAPTURE_INTERVAL_MS);
+            break;
+
+        case SM_STATE_CAPTURING:
+            timeout_ticks = pdMS_TO_TICKS(CONFIG_CAMERA_CAPTURE_TIMEOUT_MS);
+            break;
+
+        case SM_STATE_WAITING:
+            timeout_ticks = pdMS_TO_TICKS(CONFIG_MQTT_RESULT_TIMEOUT_MS);
+            break;
+
+        case SM_STATE_APPLYING:
+            timeout_ticks = pdMS_TO_TICKS(TASKS_APPLY_TIMEOUT_MS);
+            break;
+
+        case SM_STATE_ERROR:
+            timeout_ticks = pdMS_TO_TICKS(TASKS_ERROR_RECOVERY_MS);
+            break;
+
+        default:
+            return portMAX_DELAY;
     }
 
-    return (elapsed >= timeout_ticks) ? 0 : (timeout_ticks - elapsed);
+    return (elapsed >= timeout_ticks) ? (0) : (timeout_ticks - elapsed);
 }
 
 static void check_state_timeouts(comm_task_ctx_t *ctx)
@@ -769,52 +825,63 @@ static void check_state_timeouts(comm_task_ctx_t *ctx)
     TickType_t now     = xTaskGetTickCount();
     TickType_t elapsed = now - ctx->state_start_tick;
 
-    switch (sm_get_state()) {
+    switch(sm_get_state())
+    {
         case SM_STATE_IDLE:
-            if (elapsed >= pdMS_TO_TICKS(CONFIG_LOCKMAXXING_CAPTURE_INTERVAL_MS)) {
-                if (is_ota_busy()) {
-                    /* OTA vai reiniciar em breve, não vale a pena capturar. */
+            if(elapsed >= pdMS_TO_TICKS(CONFIG_LOCKMAXXING_CAPTURE_INTERVAL_MS))
+            {
+                if(is_ota_busy())
+                {
+                    /* OTA will reboot soon, not worth capturing. */
                     ctx->state_start_tick = now;
                     break;
                 }
-                if (mqtt_is_connected()) {
-                    ESP_LOGI(TAG, "Timer de captura expirou — disparando ciclo");
+
+                if(mqtt_is_connected())
+                {
+                    ESP_LOGI(TAG, "Capture timer expired - starting cycle");
                     sm_process_event(SM_EVENT_TRIGGER_CAPTURE);
-                } else {
-                    /* Sem rede: não faz sentido capturar. Reinicia o timer. */
-                    ESP_LOGD(TAG, "Timer expirou mas MQTT offline — adiando");
+                }
+                else
+                {
+                    /* No network: no point capturing. Reset the timer. */
+                    ESP_LOGD(TAG, "Timer expired but MQTT offline - deferring");
                     ctx->state_start_tick = now;
                 }
             }
             break;
 
         case SM_STATE_CAPTURING:
-            if (elapsed >= pdMS_TO_TICKS(CONFIG_CAMERA_CAPTURE_TIMEOUT_MS)) {
-                ESP_LOGW(TAG, "Timeout aguardando frame da câmera");
-                stats_set_last_error("CAPTURE_TIMEOUT"); 
+            if(elapsed >= pdMS_TO_TICKS(CONFIG_CAMERA_CAPTURE_TIMEOUT_MS))
+            {
+                ESP_LOGW(TAG, "Timeout waiting for camera frame");
+                stats_set_last_error("CAPTURE_TIMEOUT");
                 sm_process_event(SM_EVENT_CAPTURE_TIMEOUT);
             }
             break;
 
         case SM_STATE_WAITING:
-            if (elapsed >= pdMS_TO_TICKS(CONFIG_MQTT_RESULT_TIMEOUT_MS)) {
-                ESP_LOGW(TAG, "Timeout aguardando resultado do servidor");
+            if(elapsed >= pdMS_TO_TICKS(CONFIG_MQTT_RESULT_TIMEOUT_MS))
+            {
+                ESP_LOGW(TAG, "Timeout waiting for server result");
                 stats_set_last_error("RESULT_TIMEOUT");
                 sm_process_event(SM_EVENT_RESULT_TIMEOUT);
             }
             break;
 
         case SM_STATE_APPLYING:
-            if (elapsed >= pdMS_TO_TICKS(TASKS_APPLY_TIMEOUT_MS)) {
-                ESP_LOGW(TAG, "Timeout aguardando actuator_task");
+            if(elapsed >= pdMS_TO_TICKS(TASKS_APPLY_TIMEOUT_MS))
+            {
+                ESP_LOGW(TAG, "Timeout waiting for actuator_task");
                 stats_set_last_error("APPLY_TIMEOUT");
                 sm_process_event(SM_EVENT_ABORT);
             }
             break;
 
         case SM_STATE_ERROR:
-            if (elapsed >= pdMS_TO_TICKS(TASKS_ERROR_RECOVERY_MS)) {
-                ESP_LOGI(TAG, "Recuperação concluída: ERROR → IDLE");
+            if(elapsed >= pdMS_TO_TICKS(TASKS_ERROR_RECOVERY_MS))
+            {
+                ESP_LOGI(TAG, "Recovery complete: ERROR -> IDLE");
                 sm_process_event(SM_EVENT_RESET);
             }
             break;
@@ -825,108 +892,125 @@ static void check_state_timeouts(comm_task_ctx_t *ctx)
 }
 
 /* =============================================================================
- * comm_task — o orquestrador
+ * comm_task - the orchestrator
  * ========================================================================== */
 
 static void comm_task(void *arg)
 {
     (void)arg;
 
-    ESP_LOGI(TAG, "comm_task iniciada (core %d)", (int)xPortGetCoreID());
+    ESP_LOGI(TAG, "comm_task started (core %d)", (int)xPortGetCoreID());
 
     sm_init();
     s_comm_ctx.last_state       = SM_STATE_INIT;
     s_comm_ctx.state_start_tick = xTaskGetTickCount();
 
-    while (true) {
+    while(true)
+    {
         /* ---------------------------------------------------------------------
-         * OTA em andamento: aborta qualquer ciclo ativo e dorme.
-         * Sem isso, a comm_task compete com o upload (WiFi + flash) e
-         * o OTA fica 3x mais lento (66s em vez de ~20s).
+         * OTA in progress: abort any active cycle and sleep.
+         * Without this, comm_task competes with the upload (WiFi + flash)
+         * and OTA becomes 3x slower (66 s instead of ~20 s).
          * ------------------------------------------------------------------ */
-        if (is_ota_busy()) {
+        if(is_ota_busy())
+        {
             sm_state_t cur = sm_get_state();
-            if (cur != SM_STATE_INIT && cur != SM_STATE_IDLE &&
-                cur != SM_STATE_ERROR) {
-                ESP_LOGW(TAG, "OTA ativa — abortando ciclo (estado=%s)",
+
+            if(cur != SM_STATE_INIT && cur != SM_STATE_IDLE &&
+               cur != SM_STATE_ERROR)
+            {
+                ESP_LOGW(TAG, "OTA active - aborting cycle (state=%s)",
                          sm_get_state_name(cur));
-                if (s_comm_ctx.pending_frame != NULL) {
+
+                if(s_comm_ctx.pending_frame != NULL)
+                {
                     camera_release(s_comm_ctx.pending_frame);
                     s_comm_ctx.pending_frame = NULL;
                 }
+
                 sm_process_event(SM_EVENT_ABORT);
                 handle_transitions(&s_comm_ctx);
             }
+
             vTaskDelay(pdMS_TO_TICKS(500));
             continue;
         }
 
         /* ---------------------------------------------------------------------
-         * Loop normal — só executa quando NÃO há OTA ativa.
+         * Normal loop - only runs when there is NO active OTA.
          * ------------------------------------------------------------------ */
 
-        /* 1) Bloqueia pela duração do timeout do estado atual. */
+        /* 1) Block for the duration of the current state's timeout. */
         TickType_t wait = compute_state_timeout(&s_comm_ctx);
 
-        /* 2) Espera por mensagem (ou timeout). */
+        /* 2) Wait for a message (or timeout). */
         comm_msg_t msg;
-        if (xQueueReceive(s_comm_msg_queue, &msg, wait) == pdTRUE) {
-            process_comm_msg(&s_comm_ctx, &msg);
-        }
 
-        /* 3) Checa timeouts do estado (pode emitir eventos). */
+        if(xQueueReceive(s_comm_msg_queue, &msg, wait) == pdTRUE)
+            process_comm_msg(&s_comm_ctx, &msg);
+
+        /* 3) Check the state timeouts (may emit events). */
         check_state_timeouts(&s_comm_ctx);
 
-        /* 4) Consome todas as transições pendentes. */
+        /* 4) Consume all pending transitions. */
         handle_transitions(&s_comm_ctx);
     }
 }
 
 /* =============================================================================
- * API pública
+ * Public API
  * ========================================================================== */
 
 esp_err_t tasks_start_all(void)
 {
-    if (s_started) {
-        ESP_LOGW(TAG, "tasks_start_all() chamada novamente — ignorando");
+    if(s_started)
+    {
+        ESP_LOGW(TAG, "tasks_start_all() called again - ignoring");
         return ESP_OK;
     }
 
-    /* 1) Filas estáticas */
+    /* 1) Static queues */
     s_camera_cmd_queue = xQueueCreateStatic(
         TASKS_CAMERA_CMD_QUEUE_LEN, sizeof(camera_cmd_t),
         s_camera_cmd_storage, &s_camera_cmd_queue_static);
-    if (s_camera_cmd_queue == NULL) {
-        ESP_LOGE(TAG, "Falha ao criar s_camera_cmd_queue");
+
+    if(s_camera_cmd_queue == NULL)
+    {
+        ESP_LOGE(TAG, "Failed to create s_camera_cmd_queue");
         return ESP_ERR_NO_MEM;
     }
 
     s_comm_msg_queue = xQueueCreateStatic(
         TASKS_COMM_MSG_QUEUE_LEN, sizeof(comm_msg_t),
         s_comm_msg_storage, &s_comm_msg_queue_static);
-    if (s_comm_msg_queue == NULL) {
-        ESP_LOGE(TAG, "Falha ao criar s_comm_msg_queue");
+
+    if(s_comm_msg_queue == NULL)
+    {
+        ESP_LOGE(TAG, "Failed to create s_comm_msg_queue");
         return ESP_ERR_NO_MEM;
     }
 
     s_actuator_cmd_queue = xQueueCreateStatic(
         TASKS_ACTUATOR_CMD_QUEUE_LEN, sizeof(actuator_cmd_t),
         s_actuator_cmd_storage, &s_actuator_cmd_queue_static);
-    if (s_actuator_cmd_queue == NULL) {
-        ESP_LOGE(TAG, "Falha ao criar s_actuator_cmd_queue");
+
+    if(s_actuator_cmd_queue == NULL)
+    {
+        ESP_LOGE(TAG, "Failed to create s_actuator_cmd_queue");
         return ESP_ERR_NO_MEM;
     }
 
-    /* 2) Callback de resultado MQTT */
+    /* 2) MQTT result callback */
     esp_err_t err = mqtt_set_result_callback(on_mqtt_result);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "mqtt_set_result_callback() falhou: %s",
+
+    if(err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "mqtt_set_result_callback() failed: %s",
                  esp_err_to_name(err));
         return err;
     }
 
-    /* 3) Tasks estáticas (pinadas nos cores definidos em config.h) */
+    /* 3) Static tasks (pinned to the cores from config.h) */
     TaskHandle_t h;
 
     h = xTaskCreateStaticPinnedToCore(
@@ -935,8 +1019,10 @@ esp_err_t tasks_start_all(void)
         NULL, CONFIG_TASK_WIFI_MQTT_PRIO,
         s_wifi_mqtt_stack, &s_wifi_mqtt_task_static,
         CONFIG_TASK_WIFI_MQTT_CORE);
-    if (h == NULL) {
-        ESP_LOGE(TAG, "Falha ao criar wifi_mqtt_task");
+
+    if(h == NULL)
+    {
+        ESP_LOGE(TAG, "Failed to create wifi_mqtt_task");
         return ESP_ERR_NO_MEM;
     }
 
@@ -946,8 +1032,10 @@ esp_err_t tasks_start_all(void)
         NULL, CONFIG_TASK_CAMERA_PRIO,
         s_camera_stack, &s_camera_task_static,
         CONFIG_TASK_CAMERA_CORE);
-    if (h == NULL) {
-        ESP_LOGE(TAG, "Falha ao criar camera_task");
+
+    if(h == NULL)
+    {
+        ESP_LOGE(TAG, "Failed to create camera_task");
         return ESP_ERR_NO_MEM;
     }
 
@@ -957,8 +1045,10 @@ esp_err_t tasks_start_all(void)
         NULL, CONFIG_TASK_COMM_PRIO,
         s_comm_stack, &s_comm_task_static,
         CONFIG_TASK_COMM_CORE);
-    if (h == NULL) {
-        ESP_LOGE(TAG, "Falha ao criar comm_task");
+
+    if(h == NULL)
+    {
+        ESP_LOGE(TAG, "Failed to create comm_task");
         return ESP_ERR_NO_MEM;
     }
 
@@ -968,44 +1058,48 @@ esp_err_t tasks_start_all(void)
         NULL, CONFIG_TASK_ACTUATOR_PRIO,
         s_actuator_stack, &s_actuator_task_static,
         CONFIG_TASK_ACTUATOR_CORE);
-    if (h == NULL) {
-        ESP_LOGE(TAG, "Falha ao criar actuator_task");
+
+    if(h == NULL)
+    {
+        ESP_LOGE(TAG, "Failed to create actuator_task");
         return ESP_ERR_NO_MEM;
     }
 
     s_started = true;
-    ESP_LOGI(TAG, "Todas as 4 tasks iniciadas");
+
+    ESP_LOGI(TAG, "All 4 tasks started");
+
     return ESP_OK;
 }
 
 esp_err_t tasks_trigger_capture(void)
 {
-    if (!s_started) {
+    if(!s_started)
         return ESP_ERR_INVALID_STATE;
-    }
 
     comm_msg_t msg = { .type = COMM_MSG_TRIGGER_CAPTURE };
+
     return (xQueueSend(s_comm_msg_queue, &msg, 0) == pdTRUE)
-           ? ESP_OK
-           : ESP_ERR_TIMEOUT;
+           ? (ESP_OK)
+           : (ESP_ERR_TIMEOUT);
 }
 
 void tasks_get_queue_stats(tasks_queue_stats_t *out)
 {
-    if (out == NULL) {
+    if(out == NULL)
         return;
-    }
 
     memset(out, 0, sizeof(*out));
 
-    if (s_comm_msg_queue != NULL) {
+    if(s_comm_msg_queue != NULL)
+    {
         out->comm_msg_depth    = (uint32_t)uxQueueMessagesWaiting(s_comm_msg_queue);
         out->comm_msg_capacity = (uint32_t)TASKS_COMM_MSG_QUEUE_LEN;
     }
-    if (s_camera_cmd_queue != NULL) {
+
+    if(s_camera_cmd_queue != NULL)
         out->camera_cmd_depth = (uint32_t)uxQueueMessagesWaiting(s_camera_cmd_queue);
-    }
-    if (s_actuator_cmd_queue != NULL) {
+
+    if(s_actuator_cmd_queue != NULL)
         out->actuator_cmd_depth = (uint32_t)uxQueueMessagesWaiting(s_actuator_cmd_queue);
-    }
 }

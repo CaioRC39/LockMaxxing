@@ -1,5 +1,5 @@
 /* =============================================================================
- * main/config.h — Configuração centralizada do firmware
+ * main/config.h - Configuração centralizada do firmware
  * =============================================================================
  *
  * Nenhum outro arquivo deve conter números mágicos ou credenciais.
@@ -26,7 +26,7 @@
 #include "sdkconfig.h"   // garante que as macros CONFIG_* estejam visíveis
 
 /* =============================================================================
- * 1. CREDENCIAIS E BROKER MQTT — EDITE ESTES VALORES ANTES DE COMPILAR
+ * 1. CREDENCIAIS E BROKER MQTT - EDITE ESTES VALORES ANTES DE COMPILAR
  * =============================================================================
  *
  * Os valores abaixo são PLACEHOLDERS. Substitua pelos da sua rede.
@@ -75,9 +75,9 @@
  *
  * Protocolo de três tópicos:
  *
- *   <base>/image    — ESP32 publica cada chunk da imagem (binário + header)
- *   <base>/result   — servidor publica o resultado em JSON
- *   <base>/request  — ESP32 publica "vou enviar" (metadados antes dos chunks)
+ *   <base>/image    - ESP32 publica cada chunk da imagem (binário + header)
+ *   <base>/result   - servidor publica o resultado em JSON
+ *   <base>/request  - ESP32 publica "vou enviar" (metadados antes dos chunks)
  *
  * O sufixo "request" carrega JSON com {id, total_chunks, sha256_prefix}.
  * O servidor usa esses dados para alocar buffer e conferir integridade.
@@ -104,7 +104,7 @@
 #define CONFIG_MQTT_RESULT_TIMEOUT_MS  30000
 
 /* =============================================================================
- * LED de status — WS2812 onboard (GPIO 48)
+ * LED de status - WS2812 onboard (GPIO 48)
  * =============================================================================
  *
  * Um único LED RGB endereçável na GPIO 48, controlado por RMT.
@@ -138,13 +138,13 @@
  *   - Evitar GPIOs da PSRAM octal (33–37) e da câmera
  *   - Evitar GPIOs da flash (26–32)
  *
- * Pinos escolhidos: 1, 2, 3, 21 — todos livres na N16R8.
+ * Pinos escolhidos: 1, 2, 3, 21 - todos livres na N16R8.
  * ========================================================================== */
 
-/* Buzzer (ativo — liga/desliga simples) */
+/* Buzzer (ativo - liga/desliga simples) */
 #define CONFIG_GPIO_BUZZER          3
 
-/* Servomotor (via LEDC — PWM em canal dedicado) */
+/* Servomotor (via LEDC - PWM em canal dedicado) */
 #define CONFIG_GPIO_SERVO           21
 
 /* Nível lógico que ACENDE cada componente (placa pode inverter). */
@@ -195,7 +195,7 @@
 #define CONFIG_CAM_JPEG_QUALITY     12
 /* 1 framebuffer + WHEN_EMPTY: sensor só captura quando pedimos.
  * Reduz aquecimento significativamente. Latência de captura sobe
- * de ~0ms para ~200ms — irrelevante com ciclos de 30s. */
+ * de ~0ms para ~200ms - irrelevante com ciclos de 30s. */
 #define CONFIG_CAM_FB_COUNT         2
 #define CONFIG_CAM_GRAB_MODE        CAMERA_GRAB_LATEST
 #define CONFIG_CAM_PIXEL_FORMAT     PIXFORMAT_JPEG
@@ -222,7 +222,7 @@
 #define CONFIG_SERVO_CHANNEL        1           /* canal LEDC */
 #define CONFIG_SERVO_DUTY_MIN       205         /* 0°   */
 #define CONFIG_SERVO_DUTY_MAX       983         /* 180° */
-/* Estado de repouso e estado de aprovação — devem ser DIFERENTES
+/* Estado de repouso e estado de aprovação - devem ser DIFERENTES
  * para que o movimento seja visível. */
 #define CONFIG_SERVO_DUTY_HOME       CONFIG_SERVO_DUTY_MIN     /* ~0°, repouso */
 #define CONFIG_SERVO_DUTY_APPROVED   CONFIG_SERVO_DUTY_MAX     /* ~180°, aprovado */
@@ -280,11 +280,11 @@
  * =============================================================================
  *
  * Ordem de prioridade (maior = mais urgente):
- *   5: wifi_mqtt_task    — manter a rede viva sempre
- *   4: camera_task       — captura é latência-sensível
- *   3: comm_task         — envio/recepção MQTT
- *   2: actuator_task     — controle dos periféricos
- *   1: idle do FreeRTOS  — reservada pelo sistema
+ *   5: wifi_mqtt_task    - manter a rede viva sempre
+ *   4: camera_task       - captura é latência-sensível
+ *   3: comm_task         - envio/recepção MQTT
+ *   2: actuator_task     - controle dos periféricos
+ *   1: idle do FreeRTOS  - reservada pelo sistema
  *
  * Stacks em bytes. 4 KB para camera_task porque o driver esp_camera usa
  * bastante stack (configuração de sensor, JPEG encode).

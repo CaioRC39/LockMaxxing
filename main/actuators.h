@@ -1,27 +1,29 @@
 /* =============================================================================
- * main/actuators.h — Controle dos atuadores (LEDs, buzzer, servo)
+ * main/actuators.h - Actuator control (buzzer, servo; visual LED via WS2812)
  * =============================================================================
  *
- * Hardware controlado:
- *   - LED verde    (GPIO 1)  → aprovação
- *   - LED vermelho (GPIO 2)  → reprovação
- *   - Buzzer       (GPIO 3)  → reprovação (ativo: liga/desliga)
- *   - Servo SG90   (GPIO 21) → aprovação (PWM via LEDC timer 1, canal 1)
+ * Hardware controlled:
+ *   - Buzzer      (GPIO 3)  → rejection (active: on/off)
+ *   - Servo SG90  (GPIO 21) → approval (PWM via LEDC timer 1, channel 1)
  *
- * O servo usa LEDC_TIMER_1 / LEDC_CHANNEL_1 porque o driver da câmera
- * já ocupa TIMER_0/CHANNEL_0 para gerar o XCLK. Essa separação é
- * obrigatória (ver config.h).
+ * Visual feedback (green for approval, red for rejection) is provided by the
+ * onboard WS2812 through led_status.h. This module does not drive any
+ * dedicated GPIO LEDs.
  *
- * CONTEXTO DE USO:
- *   - actuators_init() / actuators_self_test(): chamados em app_main,
- *     antes das tasks. Sem concorrência.
- *   - actuators_apply_result(): chamado pela actuator_task, uma vez por
- *     comando recebido. Bloqueia ~4 s.
- *   - Setters individuais (set_led_*, set_buzzer, set_servo_angle):
- *     use apenas em self_test ou em diagnóstico dentro da actuator_task.
- *     Não chame de múltiplas tasks — os GPIOs não têm mutex.
+ * The servo uses LEDC_TIMER_1 / LEDC_CHANNEL_1 because the camera driver
+ * already occupies TIMER_0 / CHANNEL_0 to generate XCLK. This separation is
+ * mandatory (see config.h).
  *
- * Compatível com ESP-IDF 6.1.0 / target esp32s3.
+ * USAGE CONTEXT:
+ *   - actuators_init() / actuators_self_test(): called from app_main,
+ *     before the tasks start. No concurrency.
+ *   - actuators_apply_result(): called by actuator_task, once per received
+ *     command. Blocks for ~4 s.
+ *   - Individual setters (set_buzzer, set_servo_angle): use only in self-test
+ *     or diagnostics inside actuator_task. Do not call from multiple tasks -
+ *     the GPIOs have no mutex.
+ *
+ * Compatible with ESP-IDF 6.1.0 / target esp32s3.
  * ========================================================================== */
 
 #ifndef ACTUATORS_H
@@ -37,112 +39,113 @@ extern "C" {
 #endif
 
 /* -----------------------------------------------------------------------------
- * Tipos públicos
+ * Public types
  * -------------------------------------------------------------------------- */
 
 /*
- * Resultado de uma "análise" a ser materializado pelos atuadores.
- * A máquina de estados decide este valor a partir da resposta do servidor
- * MQTT e o envia à actuator_task, que chama actuators_apply_result().
+ * Result of an "analysis" to be materialized by the actuators.
+ * The state machine decides this value from the MQTT server response and
+ * forwards it to actuator_task, which calls actuators_apply_result().
  */
 typedef enum {
-    ACTUATOR_RESULT_APPROVED = 0,   /* LED verde + servo             */
-    ACTUATOR_RESULT_REJECTED = 1,   /* LED vermelho + buzzer         */
+    ACTUATOR_RESULT_APPROVED = 0,   /* WS2812 green + servo sweep */
+    ACTUATOR_RESULT_REJECTED = 1,   /* WS2812 red + buzzer        */
 } actuator_result_t;
 
 /* -----------------------------------------------------------------------------
- * Ciclo de vida
+ * Lifecycle
  * -------------------------------------------------------------------------- */
 
 /**
- * @brief Inicializa os GPIOs dos LEDs e buzzer e o canal LEDC do servo.
+ * @brief Initializes the buzzer GPIO and the servo LEDC channel.
  *
- * Deve ser chamada uma única vez, em app_main().
+ * Must be called exactly once, from app_main().
  *
- * Efeitos:
- *   - Configura LED verde, LED vermelho e buzzer como saída digital.
- *   - Deixa todos apagados/desligados.
- *   - Configura LEDC_TIMER_1 a 50 Hz, resolução 13 bits.
- *   - Configura LEDC_CHANNEL_1 ligado a CONFIG_GPIO_SERVO.
- *   - Posiciona o servo em HOME (~0°) e espera o movimento terminar.
+ * Effects:
+ *   - Configures the buzzer as a digital output and leaves it off.
+ *   - Configures LEDC_TIMER_1 at 50 Hz with the resolution set by
+ *     CONFIG_SERVO_TIMER_RES.
+ *   - Configures LEDC_CHANNEL_1 bound to CONFIG_GPIO_SERVO.
+ *   - Positions the servo at HOME (~0°) and waits for the motion to finish.
  *
- * @return ESP_OK em sucesso.
- *         ESP_FAIL se algum gpio_config ou ledc_config falhar.
+ * Visual feedback (green/red) is provided by the WS2812 through
+ * led_status.h, not by dedicated GPIO LEDs.
+ *
+ * @return ESP_OK on success.
+ *         The esp_err_t returned by the failing gpio_config() or ledc_*()
+ *         call otherwise (e.g., ESP_ERR_INVALID_ARG, ESP_FAIL).
  */
 esp_err_t actuators_init(void);
 
 /**
- * @brief Executa uma sequência rápida de teste (~1 segundo).
+ * @brief Runs a quick self-test sequence (~1.2 s).
  *
- * Acende o LED verde 200 ms, o vermelho 200 ms, toca o buzzer 100 ms,
- * e faz o servo ir para 0° → 180° → 90° em ~600 ms. Total ~1 s.
+ * Drives the WS2812 through green (200 ms) → red (200 ms) → off (100 ms),
+ * beeps the buzzer (100 ms), and sweeps the servo to ~180° and back to
+ * ~0° (300 ms at each end).
  *
- * Serve como sanity-check em hardware logo após actuators_init().
- * Bloqueia a task chamadora durante o teste.
+ * Serves as a hardware sanity check right after actuators_init().
+ * Blocks the calling task for the duration of the test.
  *
- * @return ESP_OK se todas as operações completaram.
+ * @return ESP_OK if all operations completed.
  */
 esp_err_t actuators_self_test(void);
 
 /* -----------------------------------------------------------------------------
- * Ações de alto nível
+ * High-level actions
  * -------------------------------------------------------------------------- */
 
 /**
- * @brief Materializa o resultado de uma análise.
+ * @brief Materializes the result of an analysis.
  *
- * Bloqueia até a sequência terminar. Deve ser chamada pela actuator_task
- * quando ela recebe um comando de resultado via fila.
+ * Blocks until the sequence finishes. Must be called by actuator_task when
+ * it receives a result command via the queue.
  *
- * Sequência APROVADO:
- *   1. LED vermelho off
- *   2. LED verde on
- *   3. Servo vai para CONFIG_SERVO_DUTY_APPROVED (~90°) em
- *      CONFIG_SERVO_RETURN_MS
- *   4. Aguarda CONFIG_SERVO_HOLD_MS
- *   5. Servo volta para o centro (~90°)
- *   6. Aguarda CONFIG_SERVO_RETURN_MS
- *   7. LED verde off
+ * The WS2812 LED is NOT touched here - visual feedback is handled by
+ * tasks.c in on_enter_state(APPLYING), which already knows the outcome.
  *
- * Sequência REPROVADO:
- *   1. LED verde off
- *   2. LED vermelho on
- *   3. Buzzer on
- *   4. Aguarda CONFIG_BUZZER_DURATION_MS
- *   5. Buzzer off
- *   6. LED vermelho off
+ * APPROVED sequence:
+ *   1. Servo moves to CONFIG_SERVO_DUTY_APPROVED and waits
+ *      CONFIG_SERVO_RETURN_MS.
+ *   2. Waits CONFIG_SERVO_HOLD_MS.
+ *   3. Servo returns to HOME (~0°) and waits CONFIG_SERVO_RETURN_MS.
  *
- * Tempo total:
- *   Aprovado:  ~ (RETURN_MS + HOLD_MS + RETURN_MS) ≈ 3.1 s
- *   Reprovado: ~ BUZZER_DURATION_MS ≈ 3.0 s
+ * REJECTED sequence:
+ *   1. Buzzer on.
+ *   2. Waits CONFIG_BUZZER_DURATION_MS.
+ *   3. Buzzer off.
  *
- * @param result  ACTUATOR_RESULT_APPROVED ou ACTUATOR_RESULT_REJECTED.
+ * Total time:
+ *   Approved: ~ (RETURN_MS + HOLD_MS + RETURN_MS) ≈ 3.1 s
+ *   Rejected: ~ BUZZER_DURATION_MS ≈ 3.0 s
  *
- * @return ESP_OK em sucesso.
- *         ESP_ERR_INVALID_ARG se result não for um valor válido.
- *         ESP_ERR_INVALID_STATE se actuators_init() não foi chamada.
+ * @param result  ACTUATOR_RESULT_APPROVED or ACTUATOR_RESULT_REJECTED.
+ *
+ * @return ESP_OK on success.
+ *         ESP_ERR_INVALID_ARG if result is not a valid value.
+ *         ESP_ERR_INVALID_STATE if actuators_init() has not been called.
  */
 esp_err_t actuators_apply_result(actuator_result_t result);
 
 /**
- * @brief Desliga tudo imediatamente.
+ * @brief Turns everything off immediately.
  *
- * LEDs off, buzzer off, servo em posição neutra. Útil em casos de erro
- * ou em um "botão de pânico". Não bloqueia (exceto pelo tempo de
- * movimento do servo, que é irrelevante aqui porque não esperamos).
+ * Buzzer off, servo at HOME position, and WS2812 reset to black. Useful on
+ * error paths or as a "panic button". Non-blocking (except for the servo
+ * motion time, which is irrelevant here since we do not wait).
  *
  * @return ESP_OK.
  */
 esp_err_t actuators_all_off(void);
 
 /* -----------------------------------------------------------------------------
- * Controle individual (diagnóstico)
+ * Individual control (diagnostics)
  * --------------------------------------------------------------------------
- * LED verde/vermelho foram substituídos pelo WS2812 onboard (ver led_status.h).
- * O feedback visual de aprovação/reprovação agora é feito pela máquina de
- * estados via led_status_set_raw() em on_enter_state(APPLYING).
+ * Green/red LEDs have been replaced by the onboard WS2812 (see led_status.h).
+ * Visual feedback for approval/rejection is now driven by the state machine
+ * via led_status_set_raw() in on_enter_state(APPLYING).
  *
- * Estes setters existem para diagnóstico dentro da actuator_task.
+ * These setters exist for diagnostics inside actuator_task.
  * -------------------------------------------------------------------------- */
 esp_err_t actuators_set_buzzer(bool on);
 esp_err_t actuators_set_servo_angle(uint8_t degrees);

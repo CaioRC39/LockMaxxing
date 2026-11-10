@@ -1,40 +1,42 @@
 /* =============================================================================
- * main/ota.h — Módulo de Over-The-Air update
+ * main/ota.h - Over-The-Air update subsystem
  * =============================================================================
  *
- * Este módulo expõe duas formas de atualizar o firmware:
+ * This module exposes two ways to update the firmware:
  *
- *   1. CLIENTE HTTPS (pull):
- *        O firmware baixa uma imagem de um servidor HTTPS remoto.
- *        Usa "esp_https_ota" e verifica o certificado do servidor.
+ *   1. HTTPS CLIENT (pull):
+ *        The firmware downloads an image from a remote HTTPS server.
+ *        Uses "esp_https_ota" and verifies the server certificate.
  *
- *   2. SERVIDOR HTTPS LOCAL (push):
- *        A placa sobe um servidor HTTPS. Um cliente (curl, Python)
- *        faz POST /update com o binário. Útil em bancada.
+ *   2. LOCAL HTTPS SERVER (push):
+ *        The board runs an HTTPS server. A client (curl, Python) does
+ *        POST /update with the binary. Useful on the bench.
  *
- * Ambos os modos usam o mesmo núcleo de escrita em partição OTA
+ * Both modes use the same core for writing to the OTA partition
  * (esp_ota_begin / esp_ota_write / esp_ota_end / esp_ota_set_boot_partition).
  *
  * ROLLBACK:
- *   Se o novo firmware não chamar ota_mark_app_valid() após o self-test,
- *   o bootloader considera a imagem como "pendente" e, após o número
- *   configurado de tentativas, reverte para a partição anterior.
+ *   If the new firmware does not call ota_mark_app_valid() after the
+ *   self-test, the bootloader treats the image as "pending" and, after the
+ *   configured number of attempts, rolls back to the previous partition.
  *
- * INTEGRIDADE (sem Secure Boot):
- *   Não há verificação criptográfica em hardware. A aplicação opcionalmente
- *   compara o SHA-256 informado pelo cliente com o SHA-256 calculado sobre
- *   os bytes gravados. Isso detecta corrupção de transporte, mas NÃO
- *   garante autenticidade. Para autenticidade real, habilite Secure Boot V2
- *   (exige gravação de eFuse — fora do escopo desta configuração).
+ * INTEGRITY (without Secure Boot):
+ *   There is no cryptographic verification in hardware. The application
+ *   optionally compares the SHA-256 supplied by the client against the
+ *   SHA-256 computed over the written bytes. This detects transport
+ *   corruption, but does NOT provide authenticity. For real authenticity,
+ *   enable Secure Boot V2 (requires eFuse burning - out of scope here).
  * ========================================================================== */
 
 #ifndef OTA_H
 #define OTA_H
 
-#include <stddef.h>
+/* Native dependencies */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
+/* ESP-IDF dependencies */
 #include "esp_err.h"
 #include "esp_ota_ops.h"
 
@@ -43,127 +45,127 @@ extern "C" {
 #endif
 
 /* -----------------------------------------------------------------------------
- * Constantes públicas
+ * Public constants
  * -------------------------------------------------------------------------- */
 
-/* Tamanho máximo de uma mensagem de resultado (incluindo '\0'). */
+/* Maximum size of a result message (including '\0'). */
 #define OTA_RESULT_MSG_MAX      128
 
-/* Tamanho de um SHA-256 em hexadecimal (sem '\0'). */
+/* Size of a SHA-256 in hexadecimal (without '\0'). */
 #define OTA_SHA256_HEX_LEN      64
 
-/* Porta HTTPS padrão do servidor local de OTA. */
+/* Default HTTPS port for the local OTA server. */
 #define OTA_DEFAULT_LOCAL_PORT  8443
 
 /* -----------------------------------------------------------------------------
- * Estados do subsistema OTA
+ * OTA subsystem states
  * -------------------------------------------------------------------------- */
 
 typedef enum {
-    OTA_STATE_IDLE = 0,      /* Nada em andamento.                          */
-    OTA_STATE_DOWNLOADING,   /* Recebendo bytes (via cliente ou servidor).  */
-    OTA_STATE_VERIFYING,     /* Verificando SHA-256 / integridade.          */
-    OTA_STATE_APPLYING,      /* esp_ota_set_boot_partition em progresso.    */
-    OTA_STATE_SUCCESS,       /* OTA concluído — reinício iminente.          */
-    OTA_STATE_ERROR,         /* Falha — veja a mensagem no callback.        */
+    OTA_STATE_IDLE = 0,      /* Nothing in progress.                         */
+    OTA_STATE_DOWNLOADING,   /* Receiving bytes (via client or server).      */
+    OTA_STATE_VERIFYING,     /* Verifying SHA-256 / integrity.               */
+    OTA_STATE_APPLYING,      /* esp_ota_set_boot_partition in progress.      */
+    OTA_STATE_SUCCESS,       /* OTA finished - reboot imminent.              */
+    OTA_STATE_ERROR,         /* Failure - see the message in the callback.   */
 } ota_state_t;
 
 /* -----------------------------------------------------------------------------
- * Progresso reportado ao chamador
+ * Progress reported to the caller
  * -------------------------------------------------------------------------- */
 
 typedef struct {
     size_t  bytes_received;
-    size_t  bytes_total;     /* 0 quando desconhecido (ex: chunked). */
-    uint8_t percent;         /* 0..100; 0 quando total desconhecido. */
+    size_t  bytes_total;     /* 0 when unknown (e.g., chunked). */
+    uint8_t percent;         /* 0..100; 0 when total is unknown. */
 } ota_progress_t;
 
 /* -----------------------------------------------------------------------------
  * Callbacks
  * -------------------------------------------------------------------------- */
 
-/* Chamado periodicamente durante o download (não bloqueie neste callback). */
+/* Called periodically during the download (do not block in this callback). */
 typedef void (*ota_progress_cb_t)(const ota_progress_t *progress);
 
-/* Chamado UMA vez ao final do processo.
- *   result   : ESP_OK em sucesso, código de erro em falha.
- *   message  : string descritiva (sempre válida, sempre NUL-terminada).
+/* Called ONCE at the end of the process.
+ *   result  : ESP_OK on success, error code on failure.
+ *   message : descriptive string (always valid, always NUL-terminated).
  */
 typedef void (*ota_result_cb_t)(esp_err_t result, const char *message);
 
 /* -----------------------------------------------------------------------------
- * Ciclo de vida
+ * Lifecycle
  * -------------------------------------------------------------------------- */
 
 /**
- * @brief Inicializa o subsistema OTA.
+ * @brief Initializes the OTA subsystem.
  *
- * Deve ser chamada uma única vez, no início de app_main().
- * Apenas consulta o estado do bootloader (não grava nada).
+ * Must be called once, at the start of app_main().
+ * Only reads the bootloader state (does not write anything).
  *
- * @return ESP_OK em sucesso.
+ * @return ESP_OK on success.
  */
 esp_err_t ota_init(void);
 
 /* -----------------------------------------------------------------------------
- * Confirmação de boot (para rollback)
+ * Boot confirmation (for rollback)
  * -------------------------------------------------------------------------- */
 
 /**
- * @brief Retorna true se o firmware atual foi bootado a partir de uma
- *        partição OTA e ainda NÃO foi confirmado como válido.
+ * @brief Returns true if the current firmware booted from an OTA partition
+ *        and has NOT yet been confirmed as valid.
  *
- * Nesse estado, o bootloader está aguardando uma chamada a
- * ota_mark_app_valid(). Se o firmware travar antes, ele reverte no próximo
- * boot.
+ * In that state, the bootloader is waiting for a call to
+ * ota_mark_app_valid(). If the firmware crashes before that, it rolls back
+ * on the next boot.
  */
 bool ota_is_pending_verify(void);
 
 /**
- * @brief Confirma o firmware atual como válido (cancela o rollback).
+ * @brief Confirms the current firmware as valid (cancels the rollback).
  *
- * Deve ser chamada DEPOIS que o self-test da aplicação passar:
- * câmera inicializada, Wi-Fi conectado, MQTT conectado, etc.
+ * Should be called AFTER the application self-test passes:
+ * camera initialized, Wi-Fi connected, MQTT connected, etc.
  *
- * @return ESP_OK em sucesso, ESP_ERR_INVALID_STATE se não havia
- *         confirmação pendente.
+ * @return ESP_OK on success, ESP_ERR_INVALID_STATE if there was no pending
+ *         confirmation.
  */
 esp_err_t ota_mark_app_valid(void);
 
 /**
- * @brief Declara o firmware atual como inválido e reinicia imediatamente.
+ * @brief Marks the current firmware as invalid and reboots immediately.
  *
- * Útil quando o self-test falha e você quer forçar o rollback agora,
- * em vez de esperar o bootloader desistir sozinho.
+ * Useful when the self-test fails and you want to force a rollback now,
+ * instead of waiting for the bootloader to give up on its own.
  *
- * Esta função NÃO retorna em caso de sucesso (faz esp_restart()).
+ * This function does NOT return on success (calls esp_restart()).
  *
- * @return Código de erro caso o reboot não aconteça.
+ * @return Error code if the reboot does not happen.
  */
 esp_err_t ota_mark_app_invalid_and_reboot(void);
 
 /* -----------------------------------------------------------------------------
- * OTA remoto (cliente HTTPS) — modelo "pull"
+ * Remote OTA (HTTPS client) - "pull" model
  * -------------------------------------------------------------------------- */
 
 /**
- * @brief Inicia uma atualização OTA via HTTPS em uma task interna.
+ * @brief Starts an OTA update via HTTPS on an internal task.
  *
- * Retorna imediatamente. O progresso e o resultado são entregues pelos
- * callbacks informados.
+ * Returns immediately. Progress and result are delivered by the supplied
+ * callbacks.
  *
- * @param url                 URL do firmware (ex: "https://host/fw.bin").
- * @param expected_sha256_hex SHA-256 hex (64 chars) esperado do arquivo
- *                            baixado. Se NULL, a verificação extra é
- *                            ignorada (o esp_ota_end() ainda valida a
- *                            estrutura da imagem).
- * @param progress_cb         Callback de progresso (pode ser NULL).
- * @param result_cb           Callback de resultado (pode ser NULL, mas
- *                            altamente recomendável).
+ * @param url                 Firmware URL (e.g., "https://host/fw.bin").
+ * @param expected_sha256_hex Expected SHA-256 hex (64 chars) of the
+ *                            downloaded file. If NULL, the extra check is
+ *                            skipped (esp_ota_end() still validates the
+ *                            image structure).
+ * @param progress_cb         Progress callback (may be NULL).
+ * @param result_cb           Result callback (may be NULL, but strongly
+ *                            recommended).
  *
- * @return ESP_OK se a task foi criada com sucesso.
- *         ESP_ERR_INVALID_STATE se já há uma operação OTA em andamento.
- *         ESP_ERR_INVALID_ARG se a URL for inválida.
+ * @return ESP_OK if the task was created.
+ *         ESP_ERR_INVALID_STATE if an OTA is already in progress.
+ *         ESP_ERR_INVALID_ARG if the URL or SHA is invalid.
  */
 esp_err_t ota_https_update_start(const char *url,
                                  const char *expected_sha256_hex,
@@ -171,73 +173,76 @@ esp_err_t ota_https_update_start(const char *url,
                                  ota_result_cb_t result_cb);
 
 /* -----------------------------------------------------------------------------
- * OTA local (servidor HTTPS) — modelo "push"
+ * Local OTA (HTTPS server) - "push" model
  * -------------------------------------------------------------------------- */
 
 /**
- * @brief Sobe o servidor HTTPS local para receber firmware via POST /update.
+ * @brief Starts the local HTTPS server that receives firmware via
+ *        POST /update.
  *
- * O certificado do servidor é embutido no firmware (self-signed, gerado
- * no build). Clientes devem usar -k (curl) ou equivalente, ou confiar
- * no certificado manualmente.
+ * The server certificate is embedded in the firmware (self-signed,
+ * generated at build time). Clients must use -k (curl) or equivalent, or
+ * trust the certificate manually.
  *
- * Fluxo do servidor:
- *   1. Cliente faz POST /update com o binário no corpo.
- *   2. Servidor grava bytes na partição OTA inativa.
- *   3. Ao final, chama esp_ota_end() + esp_ota_set_boot_partition().
- *   4. Responde HTTP 200 e reinicia em ~500 ms.
+ * Server flow:
+ *   1. Client does POST /update with the binary in the body.
+ *   2. Server writes bytes to the inactive OTA partition.
+ *   3. On completion, calls esp_ota_end() + esp_ota_set_boot_partition().
+ *   4. Responds HTTP 200 and reboots in ~2 s.
  *
- * @param port Porta TCP (use OTA_DEFAULT_LOCAL_PORT para 8443).
+ * @param port TCP port (use OTA_DEFAULT_LOCAL_PORT for 8443).
  *
- * @return ESP_OK se o servidor subiu.
- *         ESP_ERR_INVALID_STATE se já está rodando.
+ * @return ESP_OK if the server came up.
+ *         ESP_ERR_INVALID_STATE if already running.
  */
 esp_err_t ota_local_server_start(uint16_t port);
 
 /**
- * @brief Para o servidor HTTPS local (se estiver rodando).
+ * @brief Stops the local HTTPS server (if running).
  *
- * Não é possível chamar enquanto um upload está em andamento —
- * aguarda a conexão atual terminar ou timeout.
+ * Cannot be called while an upload is in progress - waits for the current
+ * connection to finish or timeout.
  */
 esp_err_t ota_local_server_stop(void);
 
 /**
- * @brief Retorna true se o servidor HTTPS local está ativo.
+ * @brief Returns true if the local HTTPS server is active.
  */
 bool ota_local_server_is_running(void);
 
 /* -----------------------------------------------------------------------------
- * Consulta de estado e diagnóstico
+ * State and diagnostic queries
  * -------------------------------------------------------------------------- */
 
 /**
- * @brief Retorna o estado atual do subsistema OTA.
+ * @brief Returns the current OTA subsystem state.
  */
 ota_state_t ota_get_state(void);
 
 /**
- * @brief Obtém informações sobre a partição atualmente em execução.
+ * @brief Retrieves info about the partition currently running.
  *
- * @param part_out  Recebe o ponteiro para a struct da partição (não liberar).
+ * @param part_out  Receives the pointer to the partition struct (do not free).
  *
- * @return ESP_OK em sucesso.
+ * @return ESP_OK on success.
  */
 esp_err_t ota_get_running_partition_info(const esp_partition_t **part_out);
 
 /**
- * @brief Obtém informações sobre a partição que será alvo da próxima OTA.
+ * @brief Retrieves info about the partition that will be targeted by the
+ *        next OTA.
  *
- * @param part_out  Recebe o ponteiro para a struct da partição (não liberar).
+ * @param part_out  Receives the pointer to the partition struct (do not free).
  *
- * @return ESP_OK em sucesso.
+ * @return ESP_OK on success.
  */
 esp_err_t ota_get_next_update_partition_info(const esp_partition_t **part_out);
 
-/* Flag simples de "OTA em andamento". true = captura/envio pausados.
- * Escrita pelo módulo OTA (server e client), lida por qualquer task.
- * Volatile porque é acessada de múltiplos cores sem sincronização
- * (bool atômico em Xtensa — leitura/escrita de 1 byte é indivisível). */
+/* Simple "OTA in progress" flag. true = capture/send paused.
+ * Written by the OTA module (server and client), read by any task.
+ * Volatile because it is accessed from multiple cores without
+ * synchronization (bool is atomic on Xtensa - 1-byte reads/writes are
+ * indivisible). */
 extern volatile bool g_ota_busy;
 
 #ifdef __cplusplus

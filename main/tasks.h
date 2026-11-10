@@ -1,72 +1,74 @@
 /* =============================================================================
- * main/tasks.h — Criação e interface das 4 tasks FreeRTOS
+ * main/tasks.h - Creation and interface of the 4 FreeRTOS tasks
  * =============================================================================
  *
- * As 4 tasks e suas responsabilidades:
+ * The 4 tasks and their responsibilities:
  *
  *   wifi_mqtt_task  (prio 5, core 0)
- *       Monitora o estado de Wi-Fi e MQTT. Emite NETWORK_READY quando
- *       ambos estão conectados, e NETWORK_DOWN quando qualquer um cai.
- *       Não faz captura, envio ou atuação — apenas notifica.
+ *       Monitors the Wi-Fi and MQTT state. Emits NETWORK_READY when both
+ *       are connected, and NETWORK_DOWN when either one drops. Does not
+ *       capture, send, or actuate - it only notifies.
  *
  *   camera_task     (prio 4, core 1)
- *       Aguarda comando em s_camera_cmd_queue. Ao receber, chama
- *       camera_capture() e envia o frame (ou falha) para s_comm_msg_queue.
- *       Nunca faz I/O de rede.
+ *       Waits for a command on s_camera_cmd_queue. When one arrives, calls
+ *       camera_capture() and sends the frame (or the failure) to
+ *       s_comm_msg_queue. Never does network I/O.
  *
  *   comm_task       (prio 3, core 0)
- *       Orquestrador. Roda a máquina de estados, envia imagens via
- *       mqtt_publish_chunk(), registra o callback de resultado MQTT,
- *       controla os timeouts e enfileira comandos para camera_task e
- *       actuator_task. É a ÚNICA task que chama sm_process_event().
+ *       Orchestrator. Runs the state machine, sends images via
+ *       mqtt_publish_chunk(), registers the MQTT result callback,
+ *       controls timeouts, and enqueues commands for camera_task and
+ *       actuator_task. It is the ONLY task that calls sm_process_event().
  *
  *   actuator_task   (prio 2, core 1)
- *       Aguarda comando em s_actuator_cmd_queue. Ao receber, chama
- *       actuators_apply_result() (bloqueante ~3s) e envia APPLY_DONE
- *       de volta a s_comm_msg_queue.
+ *       Waits for a command on s_actuator_cmd_queue. When one arrives,
+ *       calls actuators_apply_result() (blocking for ~3 s) and sends
+ *       APPLY_DONE back to s_comm_msg_queue.
  *
- * DISTRIBUIÇÃO POR CORE:
- *   Core 0: wifi_mqtt_task + comm_task (rede + orquestração)
- *   Core 1: camera_task  + actuator_task (periféricos)
+ * DISTRIBUTION PER CORE:
+ *   Core 0: wifi_mqtt_task + comm_task (network + orchestration)
+ *   Core 1: camera_task  + actuator_task (peripherals)
  *
- *   Isso separa rede de periféricos no silício, evitando contenção
- *   de cache e mantendo ambas as filas de produção/consumo "quentes"
- *   em cores distintos.
+ *   This separates network from peripherals at the silicon level,
+ *   avoiding cache contention and keeping both the producer/consumer
+ *   queues "hot" on distinct cores.
  *
- * OWNERSHIP DE FRAMES (crítico — leia antes de modificar):
- *   - camera_task produz camera_frame_t* via camera_capture().
- *   - Se enfileirar com sucesso para comm_task, o frame passa a ser
- *     responsabilidade de comm_task.
- *   - Se falhar (fila cheia), camera_task DEVE chamar camera_release()
- *     antes de descartar.
- *   - comm_task DEVE chamar camera_release() em todos os caminhos
- *     (sucesso, erro, timeout) antes de transicionar de SENDING/ERROR
- *     para outro estado que não use o frame.
- *   - Nenhuma outra task toca em camera_frame_t*.
+ * FRAME OWNERSHIP (critical - read before modifying):
+ *   - camera_task produces camera_frame_t* via camera_capture().
+ *   - If it enqueues successfully to comm_task, the frame becomes the
+ *     responsibility of comm_task.
+ *   - If it fails (queue full), camera_task MUST call camera_release()
+ *     before discarding.
+ *   - comm_task MUST call camera_release() on all paths (success, error,
+ *     timeout) before transitioning from SENDING/ERROR to another state
+ *     that does not use the frame.
+ *   - No other task touches camera_frame_t*.
  *
- * FILAS (internas — não expostas neste header):
- *   s_camera_cmd_queue     → comm_task  → camera_task    (camera_cmd_t)
- *   s_comm_msg_queue       → todos      → comm_task      (comm_msg_t)
- *   s_actuator_cmd_queue   → comm_task  → actuator_task  (actuator_cmd_t)
+ * QUEUES (internal - not exposed in this header):
+ *   s_camera_cmd_queue     -> comm_task  -> camera_task    (camera_cmd_t)
+ *   s_comm_msg_queue       -> everyone   -> comm_task      (comm_msg_t)
+ *   s_actuator_cmd_queue   -> comm_task  -> actuator_task  (actuator_cmd_t)
  *
- * PRÉ-REQUISITOS:
- *   tasks_start_all() DEVE ser chamada APÓS:
+ * PREREQUISITES:
+ *   tasks_start_all() MUST be called AFTER:
  *     - nvs_flash_init()
  *     - ota_init()
  *     - actuators_init()
  *     - camera_init()
  *     - wifi_init()
- *     - mqtt_init()   ← necessário para registrar o callback de resultado
+ *     - mqtt_init()   (needed to register the result callback)
  *
- * Compatível com ESP-IDF 6.1.0 / target esp32s3.
+ * Compatible with ESP-IDF 6.1.0 / target esp32s3.
  * ========================================================================== */
 
 #ifndef TASKS_H
 #define TASKS_H
 
-#include <stdint.h>
+/* Native dependencies */
 #include <stdbool.h>
+#include <stdint.h>
 
+/* ESP-IDF dependencies */
 #include "esp_err.h"
 
 #ifdef __cplusplus
@@ -74,27 +76,27 @@ extern "C" {
 #endif
 
 /* -----------------------------------------------------------------------------
- * Tamanhos de fila
+ * Queue sizes
  * --------------------------------------------------------------------------
  *
- * Escolhidos para absorver picos curtos sem bloquear o produtor:
+ * Chosen to absorb short bursts without blocking the producer:
  *
  *   CAMERA_CMD_QUEUE_LEN = 2
- *     O comm_task só envia UM comando por ciclo, e só volta a enviar
- *     quando recebe o frame (ou falha). Um buffer de 2 evita travar se
- *     chegar um trigger manual enquanto a câmera ainda está ocupada.
+ *     comm_task sends only ONE command per cycle, and only sends again
+ *     when the frame arrives (or the capture fails). A buffer of 2 avoids
+ *     stalling if a manual trigger arrives while the camera is still busy.
  *
  *   COMM_MSG_QUEUE_LEN = 10
- *     Produtores heterogêneos (wifi, camera, actuator, MQTT callback,
- *     trigger externo). 10 é folgado para não encher mesmo com eventos
- *     rápidos (ex: NETWORK_DOWN durante envio em andamento).
+ *     Heterogeneous producers (wifi, camera, actuator, MQTT callback,
+ *     external trigger). 10 is generous, so the queue stays empty even
+ *     with rapid events (e.g., NETWORK_DOWN during an in-progress send).
  *
  *   ACTUATOR_CMD_QUEUE_LEN = 2
- *     Um comando por ciclo. Buffer de 2 absorve reordenação ocasional
- *     sem travar comm_task.
+ *     One command per cycle. A buffer of 2 absorbs an occasional
+ *     reordering without blocking comm_task.
  *
- * Se você aumentar drasticamente a taxa de triggers manuais (botão
- * apertado várias vezes por segundo), aumente COMM_MSG_QUEUE_LEN.
+ * If you drastically increase the rate of manual triggers (button pressed
+ * several times per second), increase COMM_MSG_QUEUE_LEN.
  * -------------------------------------------------------------------------- */
 
 #define TASKS_CAMERA_CMD_QUEUE_LEN      2
@@ -102,80 +104,80 @@ extern "C" {
 #define TASKS_ACTUATOR_CMD_QUEUE_LEN    2
 
 /* -----------------------------------------------------------------------------
- * Ciclo de vida
+ * Lifecycle
  * -------------------------------------------------------------------------- */
 
 /**
- * @brief Cria as filas, registra o callback MQTT, e inicia as 4 tasks.
+ * @brief Creates the queues, registers the MQTT callback, and starts the
+ *        4 tasks.
  *
- * Chamada UMA vez por app_main(), após todos os módulos estarem
- * inicializados. Retorna assim que as tasks foram criadas; elas vivem
- * até o reboot.
+ * Called ONCE by app_main(), after all modules are initialized. Returns
+ * as soon as the tasks were created; they live until reboot.
  *
- * Idempotente: chamar duas vezes retorna ESP_OK na segunda e loga um
- * warning (as tasks já estão rodando e não são recriadas).
+ * Idempotent: calling it twice returns ESP_OK the second time and logs a
+ * warning (the tasks are already running and are not recreated).
  *
- * Efeitos colaterais:
- *   - Cria 3 filas FreeRTOS (estáticas? ver tasks.c — usamos estáticas)
- *   - Registra mqtt_set_result_callback() com o callback interno
- *   - Cria 4 tasks com prioridades e cores de config.h
+ * Side effects:
+ *   - Creates 3 FreeRTOS queues (static - see tasks.c)
+ *   - Registers mqtt_set_result_callback() with the internal callback
+ *   - Creates 4 tasks with priorities and cores from config.h
  *
- * @return ESP_OK em sucesso.
- *         ESP_ERR_NO_MEM em falha de criação de fila ou task.
- *         ESP_FAIL em falha do registro do callback MQTT.
+ * @return ESP_OK on success.
+ *         ESP_ERR_NO_MEM on queue or task creation failure.
+ *         ESP_FAIL on MQTT callback registration failure.
  */
 esp_err_t tasks_start_all(void);
 
 /* -----------------------------------------------------------------------------
- * Trigger externo (botão físico, comando MQTT, teste)
+ * External trigger (physical button, MQTT command, test)
  * -------------------------------------------------------------------------- */
 
 /**
- * @brief Enfileira um SM_EVENT_TRIGGER_CAPTURE para a comm_task.
+ * @brief Enqueues an SM_EVENT_TRIGGER_CAPTURE for comm_task.
  *
- * Não bloqueia: usa xQueueSend(..., 0). Se a fila estiver cheia,
- * retorna ESP_ERR_TIMEOUT imediatamente.
+ * Non-blocking: uses xQueueSend(..., 0). If the queue is full, returns
+ * ESP_ERR_TIMEOUT immediately.
  *
- * Seguro de qualquer task ou de um handler de evento. NÃO chame de
- * dentro de uma ISR — use xTaskNotifyFromISR ou similar para acionar
- * uma task intermediária que chame esta função.
+ * Safe from any task or event handler. Do NOT call from an ISR - use
+ * xTaskNotifyFromISR or similar to drive an intermediate task that calls
+ * this function.
  *
- * A máquina de estados só aceita TRIGGER em SM_STATE_IDLE. Se estiver
- * em outro estado (CAPTURING, SENDING, …), o evento é logado e
- * ignorado. Isso é intencional — evita injeção de ciclos durante um
- * envio em andamento.
+ * The state machine only accepts TRIGGER in SM_STATE_IDLE. If it is in
+ * another state (CAPTURING, SENDING, ...), the event is logged and
+ * ignored. This is intentional - it avoids injecting cycles during an
+ * in-progress send.
  *
- * @return ESP_OK se enfileirado.
- *         ESP_ERR_INVALID_STATE se tasks_start_all() ainda não rodou.
- *         ESP_ERR_TIMEOUT se a fila está cheia.
+ * @return ESP_OK if enqueued.
+ *         ESP_ERR_INVALID_STATE if tasks_start_all() has not run yet.
+ *         ESP_ERR_TIMEOUT if the queue is full.
  */
 esp_err_t tasks_trigger_capture(void);
 
 /* -----------------------------------------------------------------------------
- * Diagnóstico
+ * Diagnostics
  * -------------------------------------------------------------------------- */
 
 /**
- * @brief Estatísticas das filas. Preenchida por tasks_get_queue_stats().
+ * @brief Queue statistics. Filled by tasks_get_queue_stats().
  */
 typedef struct {
-    /* Comm msg queue — o "hub" central */
-    uint32_t comm_msg_depth;        /* itens aguardando processamento */
-    uint32_t comm_msg_capacity;     /* tamanho máximo (TASKS_COMM_MSG_QUEUE_LEN) */
+    /* Comm msg queue - the central "hub" */
+    uint32_t comm_msg_depth;        /* items awaiting processing            */
+    uint32_t comm_msg_capacity;     /* max size (TASKS_COMM_MSG_QUEUE_LEN)  */
 
-    /* Filas de comando */
-    uint32_t camera_cmd_depth;      /* comandos pendentes para camera_task */
-    uint32_t actuator_cmd_depth;    /* comandos pendentes para actuator_task */
+    /* Command queues */
+    uint32_t camera_cmd_depth;      /* commands pending for camera_task     */
+    uint32_t actuator_cmd_depth;    /* commands pending for actuator_task   */
 } tasks_queue_stats_t;
 
 /**
- * @brief Copia o estado atual das filas para *out.
+ * @brief Copies the current queue state into *out.
  *
- * Útil em logs periódicos ou em um endpoint HTTP de status.
- * Não bloqueia. Se tasks_start_all() ainda não rodou, preenche *out
- * com zeros e retorna (não falha).
+ * Useful in periodic logs or in an HTTP status endpoint. Non-blocking.
+ * If tasks_start_all() has not run yet, fills *out with zeros and returns
+ * (does not fail).
  *
- * @param out  Ponteiro para a struct de destino (não NULL).
+ * @param out  Destination struct pointer (non-NULL).
  */
 void tasks_get_queue_stats(tasks_queue_stats_t *out);
 

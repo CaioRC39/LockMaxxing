@@ -1,59 +1,69 @@
 /* =============================================================================
- * main/led_status.h — LED de status WS2812 (GPIO 48)
+ * main/led_status.h - WS2812 status LED (GPIO 48)
  * =============================================================================
  *
- * Mapeia o estado da máquina de estados para uma cor/padrão no LED RGB
- * onboard. Uma task dedicada (prioridade 1) executa os padrões de blink
- * sem bloquear nenhuma outra task.
+ * Maps the state machine state to a color/pattern on the onboard RGB LED.
+ * A dedicated task (priority 1) runs the blink patterns without blocking
+ * any other task.
  *
- * Uso:
- *   led_status_init();                    // uma vez, em app_main
- *   led_status_set(SM_STATE_IDLE);        // a cada transição da SM
- *   led_status_set_ota_active(true);      // durante OTA
+ * Usage:
+ *   led_status_init();                    // once, in app_main
+ *   led_status_set(SM_STATE_IDLE);        // on every SM transition
+ *   led_status_set_ota_active(true);      // during OTA
  *
- * Thread-safe: led_status_set() pode ser chamada de qualquer task.
- * O estado interno é protegido por spinlock (operação de nanossegundos).
+ * Thread-safe: led_status_set() can be called from any task.
+ * Internal state is guarded by a spinlock (nanoseconds-long critical
+ * section).
  * ========================================================================== */
 
 #ifndef LED_STATUS_H
 #define LED_STATUS_H
 
+/* Native dependencies */
 #include <stdbool.h>
+#include <stdint.h>
+
+/* ESP-IDF dependencies */
 #include "esp_err.h"
+
+/* Project dependencies */
 #include "state_machine.h"
 
 /**
- * @brief Inicializa o driver RMT e cria a task de animação.
+ * @brief Initializes the RMT driver and creates the animation task.
  *
- * Deve ser chamada UMA vez, em app_main(), antes de tasks_start_all()
- * (ou logo depois — a task de LED é independente).
+ * Should be called ONCE, in app_main(), before tasks_start_all()
+ * (or right after - the LED task is independent).
  *
- * @return ESP_OK em sucesso.
- *         ESP_ERR_NO_MEM se a task ou o driver não puderem ser criados.
+ * @return ESP_OK on success.
+ *         The error from the LED strip driver initialization if the driver
+ *         could not be created.
+ *         ESP_ERR_NO_MEM if the task could not be created.
  */
 esp_err_t led_status_init(void);
 
 /**
- * @brief Define o estado atual para o LED refletir.
+ * @brief Sets the current state for the LED to reflect.
  *
- * Não bloqueia. A task de animação aplica a cor/padrão no próximo ciclo
- * (≤ 50 ms).
+ * Non-blocking. The animation task applies the color/pattern on the next
+ * cycle (<= 50 ms). Also clears any previous raw override set by
+ * led_status_set_raw().
  */
 void led_status_set(sm_state_t state);
 
 /**
- * @brief Sobrepõe o LED para o padrão de OTA (roxo piscando rápido).
+ * @brief Overrides the LED with the OTA pattern (fast purple blink).
  *
- * Chamado quando uma OTA começa. O padrão de OTA tem prioridade sobre
- * o estado da máquina de estados até ser desativado.
+ * Called when an OTA starts. The OTA pattern takes priority over the state
+ * machine state until it is disabled.
  */
 void led_status_set_ota_active(bool active);
 
 /**
- * @brief Força uma cor RGB específica (diagnóstico).
+ * @brief Forces a specific RGB color (diagnostics).
  *
- * Útil para testar o hardware ou para indicar um evento ad-hoc.
- * Substitui o estado da SM até led_status_set() ser chamada de novo.
+ * Useful for testing the hardware or for indicating an ad-hoc event.
+ * Replaces the SM state until led_status_set() is called again.
  */
 void led_status_set_raw(uint8_t r, uint8_t g, uint8_t b);
 

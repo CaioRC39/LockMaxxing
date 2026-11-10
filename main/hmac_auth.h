@@ -1,55 +1,66 @@
 /* =============================================================================
- * main/hmac_auth.h — Assinatura HMAC-SHA256 de imagens
+ * main/hmac_auth.h - HMAC-SHA256 image signing
  * =============================================================================
  *
- * Assina (id || size || chunks || image_bytes) com um segredo hexadecimal
- * carregado da NVS. Usado para o servidor autenticar que a imagem veio
- * de um cliente autorizado.
+ * Signs (id || size || chunks || image_bytes) with a hexadecimal secret
+ * loaded from NVS. Used by the server to authenticate that the image came
+ * from an authorized client.
  *
- * Sem segredo configurado: HMAC desabilitado, funções retornam erro
- * "not configured" e o firmware envia imagens sem assinatura.
+ * With no secret configured: HMAC is disabled. hmac_auth_init() returns
+ * ESP_OK, hmac_auth_is_enabled() returns false, and hmac_sign_image()
+ * returns ESP_ERR_INVALID_STATE (the firmware then sends images without
+ * a signature).
  * ========================================================================== */
 
 #ifndef HMAC_AUTH_H
 #define HMAC_AUTH_H
 
-#include <stdint.h>
-#include <stddef.h>
+/* Native dependencies */
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* ESP-IDF dependencies */
 #include "esp_err.h"
 
 /**
- * @brief Inicializa PSA Crypto e carrega o segredo da NVS.
+ * @brief Initializes PSA Crypto and loads the secret from NVS.
  *
- * Deve ser chamada uma vez, em app_main(), após app_config_load().
+ * Should be called once, from app_main(), after app_config_load().
  *
- * @return ESP_OK em sucesso (HMAC ativo ou desabilitado).
- *         ESP_ERR_INVALID_STATE se PSA Crypto não inicializou.
- *         ESP_ERR_INVALID_SIZE se o segredo configurado não tem 64 chars hex.
+ * @return ESP_OK on success (HMAC either active or disabled because the
+ *         secret is empty).
+ *         ESP_ERR_INVALID_STATE if PSA Crypto failed to initialize.
+ *         ESP_ERR_INVALID_SIZE if the configured secret is not exactly
+ *         64 hex chars.
+ *         ESP_ERR_INVALID_ARG if the configured secret contains non-hex
+ *         characters.
+ *         Any error propagated from app_config_load() on NVS read failure.
  */
 esp_err_t hmac_auth_init(void);
 
 /**
- * @brief Retorna true se HMAC está configurado (segredo não vazio).
+ * @brief Returns true if HMAC is configured (non-empty secret).
  */
 bool hmac_auth_is_enabled(void);
 
 /**
- * @brief Assina uma imagem e produz a assinatura em hex.
+ * @brief Signs an image and produces the signature in hex.
  *
- * Entrada assinada:
+ * Signed input:
  *   id (4B big-endian) || size (4B BE) || chunks (2B BE) || image_bytes
  *
- * @param image_id     ID da imagem.
- * @param total_size   Tamanho total do JPEG em bytes.
- * @param total_chunks Número de chunks.
- * @param image_data   Buffer da imagem.
- * @param image_len    Tamanho da imagem.
- * @param out_hex      Buffer de saída com 64 hex chars + '\0' (65 bytes).
+ * @param image_id     Image ID.
+ * @param total_size   Total JPEG size in bytes.
+ * @param total_chunks Number of chunks.
+ * @param image_data   Image buffer.
+ * @param image_len    Image length in bytes.
+ * @param out_hex      Output buffer with 64 hex chars + '\0' (65 bytes).
  *
- * @return ESP_OK em sucesso.
- *         ESP_ERR_INVALID_STATE se HMAC não está configurado.
- *         ESP_FAIL se o cálculo PSA falhou.
+ * @return ESP_OK on success.
+ *         ESP_ERR_INVALID_STATE if HMAC is not configured.
+ *         ESP_ERR_INVALID_ARG if image_data or out_hex is NULL.
+ *         ESP_FAIL if the PSA computation failed.
  */
 esp_err_t hmac_sign_image(uint32_t image_id,
                           uint32_t total_size,

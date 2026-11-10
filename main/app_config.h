@@ -1,18 +1,20 @@
 /* =============================================================================
- * main/app_config.h — Persistência de configuração em NVS
+ * main/app_config.h - Configuration persistence in NVS
  * =============================================================================
  *
- * Armazena as credenciais Wi-Fi e a URI do broker em NVS, para que possam
- * ser alteradas em runtime (via portal de provisionamento) sem recompilar.
+ * Stores Wi-Fi credentials and the broker URI in NVS so they can be changed
+ * at runtime (via the provisioning portal) without recompiling.
  *
- * Estrutura:
- *   - wifi_ssid, wifi_password: configurados pelo USUÁRIO via portal
- *   - mqtt_uri: configurado de FÁBRICA (CONFIG_LOCKMAXXING_FACTORY_BROKER_URI)
- *   - provisioned: flag indicando se o primeiro boot já rodou o portal
+ * Layout:
+ *   - wifi_ssid, wifi_password: configured by the USER via the portal
+ *   - mqtt_uri: configured at the FACTORY (CONFIG_LOCKMAXXING_FACTORY_BROKER_URI)
+ *   - hmac_secret: configured at the FACTORY, overridable via NVS
+ *   - provisioned: flag indicating whether the board already has valid
+ *     credentials (set from NVS, or from the Kconfig fallback)
  *
- * Fluxo:
- *   1º boot: NVS vazia → provisioned=false → main.c entra em modo portal
- *   Após portal: NVS gravada → provisioned=true → main.c conecta normal
+ * Flow:
+ *   First boot: NVS empty → provisioned=false → main.c enters portal mode
+ *   After portal: NVS written → provisioned=true → main.c connects normally
  * ========================================================================== */
 
 #ifndef APP_CONFIG_H
@@ -35,47 +37,58 @@ typedef struct {
 } app_config_t;
 
 /**
- * @brief Carrega a configuração da NVS.
+ * @brief Loads the configuration from NVS.
  *
- * Se a NVS estiver vazia (primeiro boot):
- *   - preenche wifi_ssid/wifi_password com string vazia
- *   - preenche mqtt_uri com CONFIG_LOCKMAXXING_FACTORY_BROKER_URI
+ * If NVS is empty (first boot) or does not contain valid credentials:
+ *   - fills wifi_ssid / wifi_password with empty strings, then
+ *     applies the Kconfig fallback below if applicable
+ *   - fills mqtt_uri with CONFIG_LOCKMAXXING_FACTORY_BROKER_URI
+ *   - fills hmac_secret with CONFIG_LOCKMAXXING_FACTORY_HMAC_SECRET
  *   - provisioned = false
- *   - NÃO salva ainda (só salva quando o portal for submetido)
+ *   - does NOT save back to NVS (saving happens only when the portal is
+ *     submitted)
  *
- * Se a NVS tiver dados:
- *   - carrega tudo
- *   - provisioned = true
+ * If NVS has data:
+ *   - loads every key
+ *   - provisioned = true only if the stored flag is set AND the stored
+ *     SSID is non-empty
  *
- * @param out  Struct de destino (não NULL).
- * @return ESP_OK em sucesso.
+ * Kconfig fallback (developer convenience): when NVS did not produce a
+ * provisioned configuration AND the Kconfig SSID is set to something other
+ * than an empty string or the literal "myssid", the Kconfig credentials
+ * are used and `provisioned` is set to true. This mirrors the behavior of
+ * the current implementation.
+ *
+ * @param out  Destination struct (must not be NULL).
+ * @return ESP_OK on success.
  */
 esp_err_t app_config_load(app_config_t *out);
 
 /**
- * @brief Salva a configuração na NVS.
+ * @brief Saves the configuration to NVS.
  *
- * Chamada pelo portal de provisionamento após o usuário submeter o formulário.
- * Grava todos os campos, incluindo a URI do broker (que vem de fábrica).
+ * Called by the provisioning portal after the user submits the form.
+ * Writes every field, including the broker URI (which comes from the factory).
  */
 esp_err_t app_config_save(const app_config_t *cfg);
 
 /**
- * @brief Apaga toda a configuração da NVS.
+ * @brief Erases all configuration from NVS.
  *
- * Próximo boot entra em modo provisionamento. Usado em reset de fábrica.
+ * The next boot enters provisioning mode. Used for factory reset.
  */
 esp_err_t app_config_erase(void);
 
 /**
- * @brief Retorna true se a placa já foi provisionada (Wi-Fi configurado).
+ * @brief Returns true if the board has already been provisioned
+ *        (Wi-Fi configured with non-empty credentials).
  */
 bool app_config_is_provisioned(void);
 
 /**
- * @brief Retorna a URI de fábrica do broker (do Kconfig).
+ * @brief Returns the factory broker URI (from Kconfig).
  *
- * Útil para log e para exibir em algum diagnóstico.
+ * Useful for logging and for displaying in diagnostics.
  */
 const char *app_config_factory_broker(void);
 

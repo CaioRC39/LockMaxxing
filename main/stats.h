@@ -1,19 +1,20 @@
 /* =============================================================================
- * main/stats.h — Contadores e métricas do sistema
+ * main/stats.h - System counters and metrics
  * =============================================================================
- * Thread-safe via spinlock. Incrementado pelos módulos (camera_task,
- * do_send_chunked, process_comm_msg, check_state_timeouts), lido pelo
- * /status handler em ota_server.c.
+ * Thread-safe via spinlock. Incremented by the modules (camera_task,
+ * do_send_chunked, process_comm_msg, check_state_timeouts), read by the
+ * /status handler in ota_server.c.
  *
- * Todos os contadores resetam em reboot. Sem persistência em NVS
- * (evita desgaste de flash por contadores que mudam a cada 30 s).
+ * All counters reset on reboot. No NVS persistence (avoids flash wear from
+ * counters that change every 30 s).
  * ========================================================================== */
 
 #ifndef STATS_H
 #define STATS_H
 
-#include <stdint.h>
+/* Native dependencies */
 #include <stdbool.h>
+#include <stdint.h>
 
 typedef enum {
     STATS_LAST_RESULT_NONE = 0,
@@ -22,26 +23,26 @@ typedef enum {
 } stats_last_result_t;
 
 typedef struct {
-    /* Ciclo de imagens */
-    uint32_t images_captured;           /* frames válidos da câmera */
-    uint32_t images_sent;               /* imagens publicadas com sucesso */
-    uint32_t images_rejected_quality;   /* rejeitadas pelo filtro */
-    uint32_t images_rejected_network;   /* falha ao enviar (MQTT/rede) */
+    /* Image cycle */
+    uint32_t images_captured;           /* valid frames from the camera */
+    uint32_t images_sent;               /* images published successfully */
+    uint32_t images_rejected_quality;   /* rejected by the quality filter */
+    uint32_t images_rejected_network;   /* send failure (MQTT/network) */
 
-    /* Métricas do filtro de qualidade (running average) */
+    /* Quality filter metrics (running average) */
     float    avg_brightness;            /* 0-255 */
-    float    avg_sharpness;             /* variância do Laplaciano */
+    float    avg_sharpness;             /* variance of the Laplacian */
 
-    /* Último resultado recebido */
+    /* Last received result */
     stats_last_result_t last_result;
 
-    /* Última mensagem de erro (string curta) */
+    /* Last error message (short string) */
     char     last_error[64];
 } stats_snapshot_t;
 
 void app_stats_init(void);
 
-/* ---- Incrementos (chamados pelos módulos) ---- */
+/* ---- Increments (called by the modules) ---- */
 void stats_inc_captured(void);
 void stats_inc_sent(void);
 void stats_inc_rejected_quality(void);

@@ -1,9 +1,17 @@
+/* =============================================================================
+ * main/quality_filter.h - JPEG quality analysis
+ * =============================================================================
+ *
+ * Public API to classify a JPEG frame by brightness and sharpness. Decodes
+ * the JPEG into QQVGA RGB565 internally (no camera mode change needed).
+ * ========================================================================== */
+
 #ifndef QUALITY_FILTER_H
 #define QUALITY_FILTER_H
 
-#include <stdint.h>
+/* Native dependencies */
 #include <stddef.h>
-#include <stdbool.h>
+#include <stdint.h>
 
 typedef enum {
     QUALITY_OK = 0,
@@ -20,23 +28,23 @@ typedef struct {
 } quality_metrics_t;
 
 /**
- * @brief Analisa um frame JPEG diretamente.
+ * @brief Analyzes a JPEG frame directly.
  *
- * Decodifica o JPEG em QQVGA RGB565 (via esp_jpeg), calcula:
- *   - brightness = média do canal Y (0-255)
- *   - sharpness  = variância do operador Laplaciano
+ * Decodes the JPEG into QQVGA RGB565 (via esp_jpeg), then computes:
+ *   - brightness = mean of the Y channel (0-255)
+ *   - sharpness  = variance of the Laplacian operator
  *
- * Aplica os thresholds do Kconfig.
+ * Applies the thresholds from Kconfig.
  *
- * @param jpeg_data  Buffer JPEG (não NULL, jpeg_len > 0).
- * @param jpeg_len   Tamanho em bytes.
- * @param out        Struct de saída (não NULL).
+ * @param jpeg_data  JPEG buffer (non-NULL, jpeg_len > 0).
+ * @param jpeg_len   Size in bytes.
+ * @param out        Output struct (non-NULL).
  *
- * @return O resultado da classificação.
+ * @return The classification result.
  */
 quality_result_t quality_analyze_jpeg(const uint8_t *jpeg_data,
-                                       size_t jpeg_len,
-                                       quality_metrics_t *out);
+                                      size_t jpeg_len,
+                                      quality_metrics_t *out);
 
 const char *quality_result_name(quality_result_t result);
 

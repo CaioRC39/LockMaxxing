@@ -1,40 +1,44 @@
 /* =============================================================================
- * main/wifi_provisioning.h — Portal de provisionamento via SoftAP
+ * main/wifi_provisioning.h - Provisioning portal via SoftAP
  * =============================================================================
  *
- * Quando chamado, este módulo:
- *   1. Sobe um SoftAP "LockMaxxing-Setup" (senha opcional)
- *   2. Sobe um DNS captive portal (responde qualquer query com o IP do ESP32)
- *   3. Sobe um HTTP server com o formulário de configuração
- *   4. Bloqueia a task chamadora até configuração ou timeout
- *   5. Salva na NVS e reinicia a placa
+ * When called, this module:
+ *   1. Brings up a SoftAP "LockMaxxing-Setup" (password optional)
+ *   2. Brings up a DNS captive portal (answers any query with the ESP32 IP)
+ *   3. Brings up an HTTP server with the configuration form
+ *   4. Blocks the calling task until configured or until timeout
+ *   5. Saves to NVS and reboots the board
  *
- * NÃO chame esta função em uso normal — só no primeiro boot (NVS vazia)
- * ou após reset de fábrica.
+ * Do NOT call this function in normal use - only on first boot (NVS empty)
+ * or after a factory reset.
  *
- * Broker NÃO é configurado aqui — vem de CONFIG_LOCKMAXXING_FACTORY_BROKER_URI.
+ * Broker is NOT configured here - it comes from
+ * CONFIG_LOCKMAXXING_FACTORY_BROKER_URI.
  * ========================================================================== */
 
 #ifndef WIFI_PROVISIONING_H
 #define WIFI_PROVISIONING_H
 
+/* ESP-IDF dependencies */
 #include "esp_err.h"
 
 /**
- * @brief Inicia o modo provisionamento e bloqueia até o usuário configurar.
+ * @brief Starts provisioning mode and blocks until the user configures.
  *
- * Ao final (por configuração ou timeout), a placa reinicia via esp_restart().
+ * At the end (either via configuration or timeout), the board reboots via
+ * esp_restart().
  *
- * Se o usuário submeter o formulário: salva na NVS e reinicia → próximo
- * boot entra em modo normal (wifi_init + mqtt_init).
+ * If the user submits the form: saves to NVS and reboots -> the next boot
+ * enters normal mode (wifi_init + mqtt_init).
  *
- * Se o timeout expirar sem configuração: reinicia sem salvar → próximo
- * boot reentra em modo provisionamento.
+ * If the timeout expires without configuration: reboots without saving ->
+ * the next boot re-enters provisioning mode.
  *
- * Esta função NÃO retorna em uso normal (reboot é iminente). Retorna erro
- * apenas se algum recurso (httpd, SoftAP, DNS) não puder ser criado.
+ * This function does NOT return in normal use (reboot is imminent). It
+ * returns an error only if some resource (httpd, SoftAP, DNS) could not
+ * be created.
  *
- * @return Código de erro se o portal não conseguir iniciar.
+ * @return Error code if the portal could not be started.
  */
 esp_err_t wifi_provisioning_run(void);
 

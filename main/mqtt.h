@@ -1,44 +1,46 @@
 /* =============================================================================
- * main/mqtt.h — Cliente MQTT (publish de imagem + subscribe de resultado)
+ * main/mqtt.h - MQTT client (image publish + result subscribe)
  * =============================================================================
  *
- * Este módulo encapsula esp-mqtt. O resto do firmware NUNCA chama
- * esp_mqtt_client_* — apenas as funções abaixo.
+ * This module wraps esp-mqtt. The rest of the firmware NEVER calls
+ * esp_mqtt_client_* - only the functions below.
  *
- * Tópicos (definidos em config.h):
- *   CONFIG_MQTT_TOPIC_REQUEST  → JSON com metadados da captura
- *   CONFIG_MQTT_TOPIC_IMAGE    → binário: [id 4B][idx 2B][total 2B][jpeg]
- *   CONFIG_MQTT_TOPIC_RESULT   → JSON do servidor: {"id":N,"resultado":"..."}
+ * Topics (defined in config.h):
+ *   CONFIG_MQTT_TOPIC_REQUEST  -> JSON with capture metadata
+ *   CONFIG_MQTT_TOPIC_IMAGE    -> binary: [id 4B][idx 2B][total 2B][jpeg]
+ *   CONFIG_MQTT_TOPIC_RESULT   -> server JSON: {"id":N,"resultado":"..."}
  *
- * PROTOCOLO DE RESULTADO (JSON esperado no tópico RESULT):
+ * RESULT PROTOCOL (JSON expected on the RESULT topic):
  *   {"id": 12345, "resultado": "aprovado"}
  *   {"id": 12345, "resultado": "reprovado"}
  *
- *   - "id" pode ser número ou string (aceitamos os dois por robustez)
- *   - "resultado" aceita apenas "aprovado" / "reprovado" (case-insensitive)
- *   - Mensagens inválidas são descartadas com log de warning; NÃO chamam
- *     o callback.
+ *   - "id" may be a number or a string (both accepted for robustness)
+ *   - "resultado" accepts only "aprovado" / "reprovado" (case-insensitive)
+ *   - Invalid messages are dropped with a warning log; the callback is NOT
+ *     invoked.
  *
- * THREADING — IMPORTANTE:
- *   O callback de resultado é chamado na TASK INTERNA DO ESP-MQTT.
- *   Ele NÃO deve bloquear. Faça apenas enfileiramento (xQueueSend) e
- *   retorne imediatamente. Se você chamar algo como actuators_apply_result()
- *   direto do callback, vai travar a recepção MQTT por vários segundos.
+ * THREADING - IMPORTANT:
+ *   The result callback runs on the ESP-MQTT INTERNAL TASK.
+ *   It must NOT block. Only enqueue (xQueueSend) and return immediately.
+ *   If you call something like actuators_apply_result() directly from the
+ *   callback, MQTT reception will stall for several seconds.
  *
- *   A arquitetura correta é:
- *     mqtt callback → xQueueSend(actuator_cmd_queue, ...)
- *     actuator_task → xQueueReceive(...) → actuators_apply_result()
+ *   Correct architecture:
+ *     mqtt callback -> xQueueSend(actuator_cmd_queue, ...)
+ *     actuator_task -> xQueueReceive(...) -> actuators_apply_result()
  *
- * Compatível com ESP-IDF 6.1.0 / target esp32s3.
+ * Compatible with ESP-IDF 6.1.0 / target esp32s3.
  * ========================================================================== */
 
 #ifndef MQTT_H
 #define MQTT_H
 
+/* Native dependencies */
 #include <stdbool.h>
-#include <stdint.h>
 #include <stddef.h>
+#include <stdint.h>
 
+/* ESP-IDF dependencies */
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
@@ -48,22 +50,23 @@ extern "C" {
 #endif
 
 /* -----------------------------------------------------------------------------
- * Bits do event group
+ * Event group bits
  * -------------------------------------------------------------------------- */
 
-/* Conectado ao broker (CONNACK recebido). */
+/* Connected to the broker (CONNACK received). */
 #define MQTT_CONNECTED_BIT      BIT0
 
-/* Desconectado (evento DISCONNECTED recebido). */
+/* Disconnected (DISCONNECTED event received). */
 #define MQTT_DISCONNECTED_BIT   BIT1
 
 /* -----------------------------------------------------------------------------
- * Tipos públicos
+ * Public types
  * -------------------------------------------------------------------------- */
 
 /*
- * Resultado interpretado pelo módulo. Se o JSON é válido mas o valor
- * de "resultado" não é um destes, o módulo descarta e NÃO chama o callback.
+ * Result interpreted by the module. If the JSON is valid but the
+ * "resultado" value is not one of these, the module drops the message and
+ * does NOT invoke the callback.
  */
 typedef enum {
     MQTT_RESULT_APPROVED = 0,   /* "aprovado" */
@@ -71,76 +74,82 @@ typedef enum {
 } mqtt_result_t;
 
 /*
- * Callback de resultado.
+ * Result callback.
  *
- * CHAMADO NA TASK INTERNA DO ESP-MQTT. Não bloqueie.
+ * CALLED ON THE ESP-MQTT INTERNAL TASK. Do not block.
  *
- * @param image_id  ID da imagem (uint32) extraído do JSON "id".
- * @param result    Resultado tipado (APPROVED / REJECTED).
+ * @param image_id  Image ID (uint32) extracted from the "id" JSON field.
+ * @param result    Typed result (APPROVED / REJECTED).
  */
 typedef void (*mqtt_result_cb_t)(uint32_t image_id, mqtt_result_t result);
 
 /* -----------------------------------------------------------------------------
- * Ciclo de vida
+ * Lifecycle
  * -------------------------------------------------------------------------- */
 
 /**
- * @brief Inicializa o cliente MQTT, conecta ao broker e assina o tópico
- *        de resultado.
+ * @brief Initializes the MQTT client, connects to the broker, and
+ *        subscribes to the result topic.
  *
- * Não bloqueia esperando CONNACK — retorna após o cliente ser criado.
- * Para esperar a conexão, use mqtt_wait_connected().
+ * Does not block waiting for CONNACK - returns after the client is created.
+ * To wait for the connection, use mqtt_wait_connected().
  *
- * Idempotente: chamar duas vezes retorna ESP_OK na segunda.
+ * Idempotent: calling it twice returns ESP_OK the second time.
  *
- * Requer Wi-Fi já inicializado (chame wifi_init() antes). Se você chamar
- * mqtt_init() antes do Wi-Fi estar inicializado, o esp-mqtt vai falhar ao
- * resolver o endereço do broker.
+ * Requires Wi-Fi already initialized (call wifi_init() first). If you call
+ * mqtt_init() before Wi-Fi is up, esp-mqtt will fail to resolve the broker
+ * address.
  *
- * @return ESP_OK em sucesso.
- *         ESP_ERR_INVALID_ARG se a URI em config.h for inválida.
- *         ESP_ERR_NO_MEM em falha de alocação.
+ * @return ESP_OK on success.
+ *         ESP_ERR_INVALID_STATE if the NVS config has no valid broker URI
+ *         (or app_config_load() failed).
+ *         ESP_ERR_NO_MEM if a FreeRTOS object (event group / mutex) could
+ *         not be created.
+ *         ESP_FAIL if esp_mqtt_client_init() returned NULL (invalid URI).
+ *         Any error from esp_mqtt_client_register_event() or
+ *         esp_mqtt_client_start().
  */
 esp_err_t mqtt_init(void);
 
 /**
- * @brief Para o cliente MQTT e libera recursos.
+ * @brief Stops the MQTT client and releases resources.
  *
- * Normalmente não é chamada. Útil em testes.
+ * Normally not called. Useful in tests.
  */
 esp_err_t mqtt_deinit(void);
 
 /* -----------------------------------------------------------------------------
- * Estado e espera
+ * State and wait
  * -------------------------------------------------------------------------- */
 
 /**
- * @brief Espera até que o MQTT esteja conectado ao broker, ou até o timeout.
+ * @brief Waits until MQTT is connected to the broker, or until the timeout.
  *
- * Bloqueia a task chamadora no event group. Se o MQTT cair durante a
- * espera, continua esperando até o timeout.
+ * Blocks the calling task on the event group. If MQTT drops during the wait,
+ * it keeps waiting until the timeout.
  *
- * @param timeout_ms  Tempo máximo em ms. 0 = checa sem esperar.
- *                    portMAX_DELAY = espera para sempre.
+ * @param timeout_ms  Maximum time in ms. 0 = non-blocking check.
+ *                    portMAX_DELAY = wait forever.
  *
- * @return ESP_OK se conectado antes do timeout.
- *         ESP_ERR_TIMEOUT se o timeout expirou.
- *         ESP_ERR_INVALID_STATE se mqtt_init() não foi chamada.
+ * @return ESP_OK if connected before the timeout.
+ *         ESP_ERR_TIMEOUT if the timeout expired.
+ *         ESP_ERR_INVALID_STATE if mqtt_init() was not called.
  */
 esp_err_t mqtt_wait_connected(uint32_t timeout_ms);
 
 /**
- * @brief Retorna true se o MQTT está conectado ao broker. Não bloqueia.
+ * @brief Returns true if MQTT is connected to the broker. Non-blocking.
  */
 bool mqtt_is_connected(void);
 
 /**
- * @brief Retorna o event group do MQTT. Válido após mqtt_init().
+ * @brief Returns the MQTT event group. Valid after mqtt_init().
  *
- * Uso em tasks que dependem de MQTT:
+ * Usage in tasks that depend on MQTT:
  *
  *   EventGroupHandle_t eg = mqtt_get_event_group();
- *   if (eg != NULL) {
+ *   if(eg != NULL)
+ *   {
  *       xEventGroupWaitBits(eg, MQTT_CONNECTED_BIT,
  *                           pdFALSE, pdTRUE, portMAX_DELAY);
  *   }
@@ -148,49 +157,49 @@ bool mqtt_is_connected(void);
 EventGroupHandle_t mqtt_get_event_group(void);
 
 /* -----------------------------------------------------------------------------
- * Callback de resultado
+ * Result callback
  * -------------------------------------------------------------------------- */
 
 /**
- * @brief Registra o callback que recebe os resultados do servidor.
+ * @brief Registers the callback that receives results from the server.
  *
- * O callback é invocado na task interna do esp-mqtt sempre que uma
- * mensagem válida chega em CONFIG_MQTT_TOPIC_RESULT.
+ * The callback is invoked on the esp-mqtt internal task whenever a valid
+ * message arrives on CONFIG_MQTT_TOPIC_RESULT.
  *
- * Substitui o callback anterior. Se NULL, nenhum callback é chamado
- * (mas as mensagens continuam sendo logadas).
+ * Replaces any previously registered callback. If NULL, no callback is
+ * invoked (messages are still logged).
  *
- * @return ESP_OK em sucesso.
- *         ESP_ERR_INVALID_STATE se mqtt_init() não foi chamada.
+ * @return ESP_OK on success.
+ *         ESP_ERR_INVALID_STATE if mqtt_init() was not called.
  */
 esp_err_t mqtt_set_result_callback(mqtt_result_cb_t cb);
 
 /* -----------------------------------------------------------------------------
- * Publicação
+ * Publishing
  * --------------------------------------------------------------------------
  *
- * ATENÇÃO: estas funções PODEM BLOQUEAR se a fila de saída do esp-mqtt
- * estiver cheia (broker lento). Isso é intencional — é backpressure.
- * Chame de tasks que toleram esperar (a comm_task tolera).
+ * WARNING: these functions MAY BLOCK if the esp-mqtt outgoing queue is full
+ * (slow broker). This is intentional - it is backpressure. Call them from
+ * tasks that can tolerate waiting (comm_task does).
  *
- * Todas retornam:
- *   ESP_OK              mensagem enfileirada com sucesso
- *   ESP_ERR_INVALID_STATE  MQTT não está conectado
- *   ESP_ERR_INVALID_ARG    parâmetro inválido
- *   ESP_FAIL               erro do driver (ex: msg id indisponível)
+ * All return:
+ *   ESP_OK                 message queued successfully
+ *   ESP_ERR_INVALID_STATE  MQTT is not connected
+ *   ESP_ERR_INVALID_ARG    invalid parameter
+ *   ESP_FAIL               driver error (e.g., no message ID available)
  * -------------------------------------------------------------------------- */
 
 /**
- * @brief Publica metadados JSON no tópico REQUEST.
+ * @brief Publishes JSON metadata on the REQUEST topic.
  *
- * Payload gerado:
+ * Generated payload:
  *   {"id": <image_id>, "size": <total_size>, "chunks": <total_chunks>,
  *    "hmac": "<64 hex>"}
  *
- * O campo "hmac" é omitido se hmac_hex == NULL ou string vazia.
+ * The "hmac" field is omitted if hmac_hex == NULL or empty.
  *
- * @param hmac_hex  Assinatura HMAC-SHA256 hex (64 chars + '\0'),
- *                  ou NULL/"" para omitir.
+ * @param hmac_hex  HMAC-SHA256 hex signature (64 chars + '\0'),
+ *                  or NULL/"" to omit.
  */
 esp_err_t mqtt_publish_request(uint32_t image_id,
                                uint32_t total_size,
@@ -198,28 +207,28 @@ esp_err_t mqtt_publish_request(uint32_t image_id,
                                const char *hmac_hex);
 
 /**
- * @brief Publica um chunk de imagem no tópico IMAGE.
+ * @brief Publishes one image chunk on the IMAGE topic.
  *
- * Formato binário (big-endian):
+ * Binary format (big-endian):
  *   [0..3]  image_id      uint32
  *   [4..5]  chunk_index   uint16
  *   [6..7]  total_chunks  uint16
- *   [8..N]  payload       bytes do JPEG
+ *   [8..N]  payload       JPEG bytes
  *
- * Tamanho total: CONFIG_MQTT_CHUNK_HEADER_SIZE (8) + len.
+ * Total size: CONFIG_MQTT_CHUNK_HEADER_SIZE (8) + len.
  *
- * O buffer `data` é COPIADO internamente; o chamador pode liberá-lo
- * imediatamente após o retorno (em caso de ESP_OK ou de erro).
+ * The `data` buffer is COPIED internally; the caller may free it immediately
+ * after the call returns (whether ESP_OK or an error).
  *
- * @param image_id       ID da imagem (deve ser o mesmo do request).
- * @param chunk_index    Índice deste chunk (0-based).
- * @param total_chunks   Número total de chunks.
- * @param data           Bytes do JPEG (não NULL).
- * @param len            Tamanho de `data` (0 < len <= CONFIG_MQTT_CHUNK_SIZE).
+ * @param image_id       Image ID (must match the one sent in the request).
+ * @param chunk_index    0-based chunk index.
+ * @param total_chunks   Total number of chunks.
+ * @param data           JPEG bytes (non-NULL).
+ * @param len            Size of `data` (0 < len <= CONFIG_MQTT_CHUNK_SIZE).
  *
- * @return ESP_OK em sucesso.
- *         ESP_ERR_INVALID_ARG se len=0, len>CONFIG_MQTT_CHUNK_SIZE,
- *         data=NULL, ou chunk_index >= total_chunks.
+ * @return ESP_OK on success.
+ *         ESP_ERR_INVALID_ARG if len=0, len>CONFIG_MQTT_CHUNK_SIZE,
+ *         data=NULL, or chunk_index >= total_chunks.
  */
 esp_err_t mqtt_publish_chunk(uint32_t image_id,
                              uint16_t chunk_index,
@@ -228,19 +237,21 @@ esp_err_t mqtt_publish_chunk(uint32_t image_id,
                              size_t len);
 
 /* -----------------------------------------------------------------------------
- * Diagnóstico
+ * Diagnostics
  * -------------------------------------------------------------------------- */
 
 /**
- * @brief Contadores desde o boot. Úteis em logs.
+ * @brief Counters since boot. Useful in logs.
  *
- * @param published_out       Mensagens publicadas com sucesso (chunks + requests).
- * @param received_out        Mensagens válidas de resultado recebidas.
- * @param dropped_out         Mensagens de resultado DESCARTADAS por
- *                            validação (JSON inválido, campo faltando,
- *                            valor desconhecido).
+ * @param published_out       Messages published successfully (chunks + requests).
+ *                            Note: the MQTT_EVENT_PUBLISHED event only fires
+ *                            for QoS >= 1, so this counter stays at 0 when
+ *                            CONFIG_MQTT_QOS is 0.
+ * @param received_out        Valid result messages received.
+ * @param dropped_out         Result messages DISCARDED by validation
+ *                            (invalid JSON, missing field, unknown value).
  *
- * Todos podem ser NULL.
+ * All may be NULL.
  */
 void mqtt_get_stats(uint32_t *published_out,
                     uint32_t *received_out,

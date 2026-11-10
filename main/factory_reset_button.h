@@ -1,39 +1,46 @@
 /* =============================================================================
- * main/factory_reset_button.h — Botão físico de reset de fábrica
+ * main/factory_reset_button.h - Physical factory-reset button
  * =============================================================================
  *
- * Usa o botão BOOT (GPIO0) da N16R8 para acionar reset de fábrica:
- *   - Usuário segura o botão por CONFIG_LOCKMAXXING_FACTORY_RESET_HOLD_MS
- *   - Placa apaga a NVS e reinicia em modo provisionamento
+ * Uses the N16R8 BOOT button (GPIO0) to trigger a factory reset:
+ *   - The user holds the button for CONFIG_LOCKMAXXING_FACTORY_RESET_HOLD_MS
+ *   - The board erases NVS and reboots into provisioning mode
  *
- * Segurança: a leitura só começa após um delay de boot (evita conflito com
- * o strapping pin do GPIO0). Durante o boot, o botão continua funcionando
- * como "modo download" — a lógica de aplicação não interfere.
+ * Safety: polling only starts after a boot delay (avoids conflict with the
+ * GPIO0 strapping pin). During boot, the button still works as "download
+ * mode" - the application logic does not interfere.
  *
- * Uso:
- *   Em app_main(), APÓS tasks_start_all():
+ * Usage:
+ *   In app_main(), AFTER tasks_start_all():
  *       factory_reset_button_init();
  * ========================================================================== */
 
 #ifndef FACTORY_RESET_BUTTON_H
 #define FACTORY_RESET_BUTTON_H
 
+/* ESP-IDF dependencies */
 #include "esp_err.h"
 
 /**
- * @brief Inicia a task que monitora o botão de reset de fábrica.
+ * @brief Starts the task that monitors the factory-reset button.
  *
- * A task:
- *   1. Aguarda 5 s após boot (garante strapping pin liberado)
- *   2. Faz polling do GPIO0 a cada 50 ms
- *   3. Se pressionado, loga progresso em 25/50/75%
- *   4. Em 100%, chama app_config_erase() e reinicia
+ * The task:
+ *   1. Waits FACTORY_RESET_BOOT_DELAY_MS (5 s) after boot
+ *      (ensures the strapping pin has been released)
+ *   2. Polls GPIO0 every FACTORY_RESET_POLL_MS (50 ms)
+ *   3. If pressed, logs progress at 25/50/75%
+ *   4. At 100%, calls app_config_erase() and reboots
  *
- * Se o usuário soltar antes do tempo, o contador reseta (sem efeito).
+ * If the user releases before the hold time, the counter resets (no effect).
  *
- * @return ESP_OK se a task foi criada.
- *         ESP_ERR_NO_MEM se não houver memória para a task.
- *         ESP_FAIL se o GPIO não pôde ser configurado.
+ * Note: this function only creates the task. GPIO configuration happens
+ * inside the task; if that configuration fails, the task logs the error and
+ * terminates, but this function still returns ESP_OK because the task was
+ * created successfully. There is no way to signal the GPIO failure back to
+ * the caller synchronously (a diagnostic API would be needed).
+ *
+ * @return ESP_OK if the task was created.
+ *         ESP_ERR_NO_MEM if there is no memory for the task.
  */
 esp_err_t factory_reset_button_init(void);
 

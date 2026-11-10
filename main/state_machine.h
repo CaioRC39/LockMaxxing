@@ -1,33 +1,33 @@
 /* =============================================================================
- * main/state_machine.h — Máquina de estados do fluxo geral
+ * main/state_machine.h - Overall flow state machine
  * =============================================================================
  *
- * Autômato passivo que rastreia onde o sistema está no ciclo:
+ * Passive automaton that tracks where the system is in the cycle:
  *
- *   (boot) → INIT → IDLE → CAPTURING → SENDING → WAITING_RESULT
- *                          ↓                                        ↓
- *                       ERROR ← (falhas) ← APPLYING ← (resultado) ─┘
- *                          ↓
- *                        IDLE (após reset)
+ *   (boot) -> INIT -> IDLE -> CAPTURING -> SENDING -> WAITING
+ *                           |                                     |
+ *                        ERROR <- (failures) <- APPLYING <- (result) -+
+ *                           |
+ *                         IDLE (after reset)
  *
- * CARACTERÍSTICAS DO DESIGN:
+ * DESIGN CHARACTERISTICS:
  *
- *   - Função PURA: recebe evento, devolve estado. Não bloqueia, não
- *     aloca, não chama APIs de hardware, não toca em MQTT.
+ *   - PURE function: takes an event, returns a state. Does not block, does
+ *     not allocate, does not call hardware APIs, does not touch MQTT.
  *
- *   - Sem timeout interno: quem controla tempo é a comm_task, com
- *     xQueueReceive(timeout). Ao expirar, ela sintetiza o evento de
- *     timeout e passa para sm_process_event().
+ *   - No internal timeout: time is controlled by comm_task, using
+ *     xQueueReceive(timeout). On expiry, comm_task synthesizes the timeout
+ *     event and passes it to sm_process_event().
  *
- *   - Sem concorrência: só deve ser chamada da comm_task. Se você
- *     adicionar uma segunda chamadora no futuro, precisará de um mutex
- *     externo — a máquina de estados não faz locks.
+ *   - No concurrency: should only be called from comm_task. If a second
+ *     caller is added in the future, an external mutex will be needed -
+ *     the state machine does not take locks.
  *
- *   - Sem ações: as AÇÕES (capturar, enviar, acionar atuador) são
- *     executadas pela comm_task, comparando sm_get_state() com o que
- *     acabou de receber. A máquina de estados só decide o estado.
+ *   - No actions: ACTIONS (capture, send, trigger actuator) are executed
+ *     by comm_task, comparing sm_get_state() with what it just received.
+ *     The state machine only decides the state.
  *
- * PROTOCOLO DE USO (na comm_task):
+ * USAGE PROTOCOL (in comm_task):
  *
  *   sm_init();
  *
@@ -38,25 +38,23 @@
  *       }
  *
  *       switch (sm_get_state()) {
- *       case SM_STATE_CAPTURING:
- *           // enfileirar comando para camera_task
- *           break;
- *       case SM_STATE_SENDING:
- *           // chamar comm_send_image()
- *           break;
- *       ...
+ *           case SM_STATE_CAPTURING:
+ *               // enqueue a command for camera_task
+ *               break;
+ *           case SM_STATE_SENDING:
+ *               // call comm_send_image()
+ *               break;
+ *           ...
  *       }
  *   }
  *
- * Compatível com ESP-IDF 6.1.0 / target esp32s3.
+ * Compatible with ESP-IDF 6.1.0 / target esp32s3.
  * ========================================================================== */
 
 #ifndef STATE_MACHINE_H
 #define STATE_MACHINE_H
 
-#include <stdint.h>
-#include <stdbool.h>
-
+/* ESP-IDF dependencies */
 #include "esp_err.h"
 
 #ifdef __cplusplus
@@ -64,153 +62,153 @@ extern "C" {
 #endif
 
 /* -----------------------------------------------------------------------------
- * Estados
+ * States
  * --------------------------------------------------------------------------
  *
- * SM_STATE_INIT     : antes da rede estar pronta; main.c acabou de
- *                     inicializar módulos.
- * SM_STATE_IDLE     : ocioso, aguardando trigger de captura.
- * SM_STATE_CAPTURING: pediu imagem à camera_task, aguardando frame.
- * SM_STATE_SENDING  : enviando chunks ao broker (via comm_task).
- * SM_STATE_WAITING  : enviou tudo, aguardando resposta em /result.
- * SM_STATE_APPLYING : resultado recebido; aguardando actuator_task
- *                     terminar a sequência (LED/servo/buzzer).
- * SM_STATE_ERROR    : erro recuperável; aguardando reset para IDLE.
+ * SM_STATE_INIT     : before the network is ready; main.c has just
+ *                     initialized the modules.
+ * SM_STATE_IDLE     : idle, waiting for a capture trigger.
+ * SM_STATE_CAPTURING: requested an image from camera_task, waiting for frame.
+ * SM_STATE_SENDING  : sending chunks to the broker (via comm_task).
+ * SM_STATE_WAITING  : sent everything, waiting for a response on /result.
+ * SM_STATE_APPLYING : result received; waiting for actuator_task to finish
+ *                     the sequence (LED/servo/buzzer).
+ * SM_STATE_ERROR    : recoverable error; waiting for reset back to IDLE.
  *
- * Por que não há estado APPROVED/REJECTED:
- *   Aprovação e rejeição são EVENTOS (SM_EVENT_RESULT_APPROVED /
- *   SM_EVENT_RESULT_REJECTED), não estados. Depois do resultado, o
- *   sistema entra em SM_STATE_APPLYING para executar a sequência
- *   correspondente, e só depois volta a IDLE. Isso evita estados
- *   "terminais" e mantém o autômato com 7 valores em vez de 9.
+ * Why there is no APPROVED/REJECTED state:
+ *   Approval and rejection are EVENTS (SM_EVENT_RESULT_APPROVED /
+ *   SM_EVENT_RESULT_REJECTED), not states. After the result, the system
+ *   enters SM_STATE_APPLYING to run the corresponding sequence, and only
+ *   afterwards returns to IDLE. This avoids "terminal" states and keeps
+ *   the automaton with 7 values instead of 9.
  * -------------------------------------------------------------------------- */
 
 typedef enum {
-    SM_STATE_INIT     = 0,
-    SM_STATE_IDLE     = 1,
-    SM_STATE_CAPTURING= 2,
-    SM_STATE_SENDING  = 3,
-    SM_STATE_WAITING  = 4,
-    SM_STATE_APPLYING = 5,
-    SM_STATE_ERROR    = 6,
+    SM_STATE_INIT      = 0,
+    SM_STATE_IDLE      = 1,
+    SM_STATE_CAPTURING = 2,
+    SM_STATE_SENDING   = 3,
+    SM_STATE_WAITING   = 4,
+    SM_STATE_APPLYING  = 5,
+    SM_STATE_ERROR     = 6,
 } sm_state_t;
 
 /* -----------------------------------------------------------------------------
- * Eventos
+ * Events
  * --------------------------------------------------------------------------
  *
- * Cada transição é disparada por um evento. Eventos inválidos para o
- * estado atual são logados e ignorados (a máquina de estados NÃO
- * "consome" o evento de um jeito que cause transição indesejada).
+ * Each transition is triggered by an event. Invalid events for the current
+ * state are logged and ignored (the state machine does NOT "consume" the
+ * event in a way that causes an unintended transition).
  * -------------------------------------------------------------------------- */
 
 typedef enum {
-    /* ---- INIT → IDLE ---- */
-    SM_EVENT_NETWORK_READY    = 0,   /* Wi-Fi + MQTT conectados */
-    SM_EVENT_NETWORK_DOWN     = 1,   /* perda de rede durante idle ou espera */
+    /* ---- INIT -> IDLE ---- */
+    SM_EVENT_NETWORK_READY    = 0,   /* Wi-Fi + MQTT connected */
+    SM_EVENT_NETWORK_DOWN     = 1,   /* network loss during idle or wait */
 
-    /* ---- IDLE → CAPTURING ---- */
-    SM_EVENT_TRIGGER_CAPTURE  = 2,   /* timer expirou ou pedido manual */
+    /* ---- IDLE -> CAPTURING ---- */
+    SM_EVENT_TRIGGER_CAPTURE  = 2,   /* timer expired or manual request */
 
-    /* ---- CAPTURING → SENDING | ERROR ---- */
-    SM_EVENT_CAPTURE_OK       = 3,   /* camera_task entregou um frame */
-    SM_EVENT_CAPTURE_FAILED   = 4,   /* camera_task falhou */
-    SM_EVENT_CAPTURE_TIMEOUT  = 5,   /* timeout aguardando frame */
+    /* ---- CAPTURING -> SENDING | ERROR ---- */
+    SM_EVENT_CAPTURE_OK       = 3,   /* camera_task delivered a frame */
+    SM_EVENT_CAPTURE_FAILED   = 4,   /* camera_task failed */
+    SM_EVENT_CAPTURE_TIMEOUT  = 5,   /* timeout waiting for a frame */
 
-    /* ---- SENDING → WAITING | ERROR ---- */
-    SM_EVENT_SEND_OK          = 6,   /* todos os chunks publicados */
-    SM_EVENT_SEND_FAILED      = 7,   /* falha ao publicar (desconexão, etc) */
+    /* ---- SENDING -> WAITING | ERROR ---- */
+    SM_EVENT_SEND_OK          = 6,   /* all chunks published */
+    SM_EVENT_SEND_FAILED      = 7,   /* publish failure (disconnect, etc.) */
 
-    /* ---- WAITING → APPLYING | ERROR ---- */
-    SM_EVENT_RESULT_APPROVED  = 8,   /* servidor respondeu "aprovado" */
-    SM_EVENT_RESULT_REJECTED  = 9,   /* servidor respondeu "reprovado" */
-    SM_EVENT_RESULT_TIMEOUT   = 10,  /* sem resposta no prazo */
-    SM_EVENT_RESULT_INVALID   = 11,  /* resposta com image_id diferente
-                                      * ou JSON rejeitado pelo mqtt.c */
+    /* ---- WAITING -> APPLYING | ERROR ---- */
+    SM_EVENT_RESULT_APPROVED  = 8,   /* server responded "aprovado" */
+    SM_EVENT_RESULT_REJECTED  = 9,   /* server responded "reprovado" */
+    SM_EVENT_RESULT_TIMEOUT   = 10,  /* no response within the deadline */
+    SM_EVENT_RESULT_INVALID   = 11,  /* response with a different image_id
+                                      * or JSON rejected by mqtt.c */
 
-    /* ---- APPLYING → IDLE ---- */
-    SM_EVENT_APPLY_DONE       = 12,  /* actuator_task terminou a sequência */
+    /* ---- APPLYING -> IDLE ---- */
+    SM_EVENT_APPLY_DONE       = 12,  /* actuator_task finished the sequence */
 
-    /* ---- ERROR → IDLE (após delay) ---- */
-    SM_EVENT_RESET            = 13,  /* comm_task decidiu que pode voltar */
+    /* ---- ERROR -> IDLE (after a delay) ---- */
+    SM_EVENT_RESET            = 13,  /* comm_task decided it can return */
 
-    /* ---- Fora de fluxo ---- */
-    SM_EVENT_ABORT            = 14,  /* desligamento ou reboot iminente */
+    /* ---- Out-of-band ---- */
+    SM_EVENT_ABORT            = 14,  /* shutdown or reboot imminent */
 
-    /* ---- Filtro de qualidade ---- */
-    SM_EVENT_CAPTURE_REJECTED = 15,  /* frame não passou nos critérios */
+    /* ---- Quality filter ---- */
+    SM_EVENT_CAPTURE_REJECTED = 15,  /* frame did not pass the criteria */
 } sm_event_t;
 
 /* -----------------------------------------------------------------------------
- * Ciclo de vida
+ * Lifecycle
  * -------------------------------------------------------------------------- */
 
 /**
- * @brief Inicializa a máquina de estados em SM_STATE_INIT.
+ * @brief Initializes the state machine in SM_STATE_INIT.
  *
- * Deve ser chamada UMA vez, no início de app_main() ou da primeira
- * execução da comm_task — antes de qualquer sm_process_event().
+ * Should be called ONCE, at the start of app_main() or on the first run
+ * of comm_task - before any sm_process_event().
  *
- * Idempotente: chamar de novo reinicializa para SM_STATE_INIT.
+ * Idempotent: calling it again resets to SM_STATE_INIT.
  *
  * @return ESP_OK.
  */
 esp_err_t sm_init(void);
 
 /* -----------------------------------------------------------------------------
- * Processamento de eventos
+ * Event processing
  * -------------------------------------------------------------------------- */
 
 /**
- * @brief Processa um evento e retorna o (possivelmente novo) estado.
+ * @brief Processes an event and returns the (possibly new) state.
  *
- * Se o evento não for válido para o estado atual, loga um warning e
- * devolve o estado atual inalterado. Nunca retorna erro para o chamador
- * por evento inválido — o chamador não pode reagir de forma útil a isso,
- * e o log já basta para diagnóstico.
+ * If the event is not valid for the current state, logs a warning and
+ * returns the current state unchanged. Never returns an error to the
+ * caller for an invalid event - the caller cannot react usefully to that,
+ * and the log is enough for diagnosis.
  *
- * @param event  Evento recebido (ver enum sm_event_t).
+ * @param event  Received event (see sm_event_t).
  *
- * @return O estado APÓS o processamento. Pode ser o mesmo de antes (se
- *         o evento foi ignorado) ou diferente (se houve transição).
+ * @return The state AFTER processing. It may be the same as before (if
+ *         the event was ignored) or different (if there was a transition).
  */
 sm_state_t sm_process_event(sm_event_t event);
 
 /* -----------------------------------------------------------------------------
- * Consulta de estado
+ * State query
  * -------------------------------------------------------------------------- */
 
 /**
- * @brief Retorna o estado atual. Não bloqueia.
+ * @brief Returns the current state. Non-blocking.
  */
 sm_state_t sm_get_state(void);
 
 /**
- * @brief Nome legível do estado (para log).
+ * @brief Human-readable state name (for logging).
  *
- * Ex: "IDLE", "CAPTURING". Retorna "UNKNOWN" para valores inválidos.
+ * E.g. "IDLE", "CAPTURING". Returns "UNKNOWN" for invalid values.
  */
 const char *sm_get_state_name(sm_state_t state);
 
 /**
- * @brief Nome legível do evento (para log).
+ * @brief Human-readable event name (for logging).
  *
- * Ex: "TRIGGER_CAPTURE". Retorna "UNKNOWN" para valores inválidos.
+ * E.g. "TRIGGER_CAPTURE". Returns "UNKNOWN" for invalid values.
  */
 const char *sm_get_event_name(sm_event_t event);
 
 /* -----------------------------------------------------------------------------
- * Reset forçado
+ * Forced reset
  * -------------------------------------------------------------------------- */
 
 /**
- * @brief Força o estado para SM_STATE_IDLE.
+ * @brief Forces the state to SM_STATE_IDLE.
  *
- * Usado em dois cenários:
- *   - Ao final do tratamento de erro (depois do delay de recovery)
- *   - Em abortos controlados (ex: comando de "parar tudo" via MQTT)
+ * Used in two scenarios:
+ *   - At the end of error handling (after the recovery delay)
+ *   - In controlled aborts (e.g., a "stop everything" command via MQTT)
  *
- * Loga a transição, porque forçar reset é evento que deve ser raro.
+ * Logs the transition, because forcing a reset should be rare.
  *
  * @return ESP_OK.
  */

@@ -366,12 +366,14 @@ static void camera_task(void *arg)
             continue;
         }
 
-        /* If it passed the filter, record the metrics */
         stats_record_quality(metrics.brightness, metrics.sharpness);
-        ESP_LOGI(TAG, "Frame approved: %zu bytes (brightness=%.1f, "
-                      "sharpness=%.1f)",
-                 frame->len,
-                 metrics.brightness, metrics.sharpness);
+        {
+            f1_parts_t b = f1_parts(metrics.brightness);
+            f1_parts_t s = f1_parts(metrics.sharpness);
+            ESP_LOGI(TAG, "Frame approved: %zu bytes (brightness=%d.%d, "
+                        "sharpness=%d.%d)",
+                    frame->len, b.whole, b.frac, s.whole, s.frac);
+        }
 #else
         ESP_LOGI(TAG, "Frame captured: %zux%zu, %zu bytes",
                  frame->width, frame->height,
@@ -697,13 +699,16 @@ static void process_comm_msg(comm_task_ctx_t *ctx, const comm_msg_t *msg)
             break;
 
         case COMM_MSG_CAMERA_REJECTED:
+        {
+            f1_parts_t br = f1_parts(msg->data.rejection.metrics.brightness);
+            f1_parts_t sh = f1_parts(msg->data.rejection.metrics.sharpness);
             ESP_LOGW(TAG, "Frame rejected by quality (%s) - "
-                          "brightness=%d, sharpness=%d",
-                     quality_result_name(msg->data.rejection.reason),
-                     (int)(msg->data.rejection.metrics.brightness * 10),
-                     (int)(msg->data.rejection.metrics.sharpness * 10));
+                        "brightness=%d.%d, sharpness=%d.%d",
+                    quality_result_name(msg->data.rejection.reason),
+                    br.whole, br.frac, sh.whole, sh.frac);
             sm_process_event(SM_EVENT_CAPTURE_REJECTED);
             break;
+        }
 
         case COMM_MSG_RESULT:
             if(state != SM_STATE_WAITING)

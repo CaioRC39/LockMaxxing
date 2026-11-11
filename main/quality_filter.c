@@ -205,17 +205,25 @@ quality_result_t quality_analyze_jpeg(const uint8_t *jpeg_data,
        (out->brightness < CONFIG_LOCKMAXXING_QUALITY_MIN_BRIGHTNESS ||
         out->brightness > CONFIG_LOCKMAXXING_QUALITY_MAX_BRIGHTNESS))
     {
-        ESP_LOGW(TAG, "Frame has MULTIPLE issues: sharpness=%.1f brightness=%.1f "
-                      "(reported as priority: %s)",
-                 out->sharpness, out->brightness,
-                 quality_result_name(out->result));
+        {
+            f1_parts_t sh = f1_parts(out->sharpness);
+            f1_parts_t br = f1_parts(out->brightness);
+            ESP_LOGW(TAG, "Frame has MULTIPLE issues: sharpness=%d.%d "
+                        "brightness=%d.%d (reported as priority: %s)",
+                    sh.whole, sh.frac, br.whole, br.frac,
+                    quality_result_name(out->result));
+        }
     }
 #else
     if(out->result != QUALITY_OK)
     {
-        ESP_LOGW(TAG, "Rejected: %s (brightness=%.1f, sharpness=%.1f)",
-                 quality_result_name(out->result),
-                 out->brightness, out->sharpness);
+        {
+            f1_parts_t br = f1_parts(out->brightness);
+            f1_parts_t sh = f1_parts(out->sharpness);
+            ESP_LOGW(TAG, "Rejected: %s (brightness=%d.%d, sharpness=%d.%d)",
+                    quality_result_name(out->result),
+                    br.whole, br.frac, sh.whole, sh.frac);
+        }
     }
 #endif
 

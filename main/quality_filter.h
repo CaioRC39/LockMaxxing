@@ -27,6 +27,41 @@ typedef struct {
     quality_result_t result;
 } quality_metrics_t;
 
+/* -----------------------------------------------------------------------------
+ * Float-to-string helper for logging (nano printf compatibility)
+ * -------------------------------------------------------------------------- */
+
+/*
+ * CONFIG_NEWLIB_NANO_FORMAT=y omits %f from newlib's printf family. To log
+ * brightness/sharpness values with one decimal place without pulling the
+ * full float printf implementation into the binary, split the value into
+ * integer and fractional parts, then print with "%d.%d".
+ *
+ * Values are truncated (not rounded) to one decimal place. For diagnostic
+ * logs, the difference from %.1f is at most 0.099 and only affects the last
+ * digit.
+ *
+ * For negative inputs, `whole` is truncated toward zero (e.g., -0.5 yields
+ * whole=0, frac=5). All current call sites pass non-negative values.
+ *
+ * Usage:
+ *   f1_parts_t b = f1_parts(metrics.brightness);
+ *   ESP_LOGI(TAG, "brightness=%d.%d", b.whole, b.frac);
+ */
+typedef struct {
+    int whole;
+    int frac;
+} f1_parts_t;
+
+static inline f1_parts_t f1_parts(float v)
+{
+    int w = (int)v;
+    int f = (int)((v - (float)w) * 10.0f);
+    if(f < 0) f = -f;
+    if(f > 9) f = 9;
+    return (f1_parts_t){ w, f };
+}
+
 /**
  * @brief Analyzes a JPEG frame directly.
  *

@@ -167,7 +167,12 @@ static void handle_result_message(const char *data, int len)
 
         if(v < 0.0 || v > (double)UINT32_MAX)
         {
-            ESP_LOGW(TAG, "Field 'id' out of uint32 range: %lld", (long long)v);
+            /* The raw value cannot be printed: %lld and %f are unavailable under
+            * CONFIG_NEWLIB_NANO_FORMAT. Log the failure category instead, which
+            * is more actionable: "negative" suggests a sign-confusion bug on the
+            * sender, "too large" suggests an id generation bug. */
+            ESP_LOGW(TAG, "Field 'id' out of uint32 range (%s)",
+                    (v < 0.0) ? "negative" : "too large");
         }
         else
         {

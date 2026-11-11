@@ -37,7 +37,7 @@ from datetime import datetime
 CATEGORIES = [
     ("General", [
         ("state",           "State",           ""),
-        ("uptime_ms",       "Uptime",          "ms"),
+        ("uptime_s",        "Uptime",          "s"),
         ("running",         "Partition",       ""),
         ("next",            "Next OTA",        ""),
         ("pending_verify",  "Pending verify",  ""),

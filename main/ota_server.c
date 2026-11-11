@@ -99,7 +99,7 @@ static SemaphoreHandle_t g_upload_mutex = NULL;
  */
 static uint16_t g_server_port = 0;
 
-static const char *TAG_SRV = "OTA_SRV";
+static const char *TAG = "OTA_SRV";
 
 /* Upload buffer. Static - only one POST /update runs at a time,
  * guaranteed by g_upload_mutex. */
@@ -339,7 +339,7 @@ static bool rate_limit_check(httpd_req_t *req)
         /* Log a readable IPv4. ip_addr is in network byte order. */
         const uint8_t *b = (const uint8_t *)&ip;
 
-        ESP_LOGW(TAG_SRV, "Rate limit exceeded: %u.%u.%u.%u "
+        ESP_LOGW(TAG, "Rate limit exceeded: %u.%u.%u.%u "
                           "(%u req / %d s)",
                  b[0], b[1], b[2], b[3],
                  (unsigned)count_after,
@@ -389,14 +389,14 @@ static esp_err_t admin_config_handler(httpd_req_t *req)
     if(!rate_limit_check(req))
         return send_rate_limited(req);
 
-    ESP_LOGW(TAG_SRV, "===== Admin config request =====");
+    ESP_LOGW(TAG, "===== Admin config request =====");
 
     /* -------------------------------------------------------------------------
      * 1) Guard: the endpoint only works if the token was configured
      * ---------------------------------------------------------------------- */
     if(CONFIG_LOCKMAXXING_ADMIN_TOKEN[0] == '\0')
     {
-        ESP_LOGW(TAG_SRV, "Endpoint disabled (token not configured "
+        ESP_LOGW(TAG, "Endpoint disabled (token not configured "
                           "in menuconfig)");
         return send_json_error(req, 503, "admin endpoint disabled");
     }
@@ -410,13 +410,13 @@ static esp_err_t admin_config_handler(httpd_req_t *req)
     if(httpd_req_get_hdr_value_str(req, "X-Admin-Token",
                                     token, token_len) != ESP_OK)
     {
-        ESP_LOGW(TAG_SRV, "Missing token");
+        ESP_LOGW(TAG, "Missing token");
         return send_json_error(req, 401, "unauthorized");
     }
 
     if(!token_equals_secure(token, CONFIG_LOCKMAXXING_ADMIN_TOKEN))
     {
-        ESP_LOGW(TAG_SRV, "Invalid token");
+        ESP_LOGW(TAG, "Invalid token");
         return send_json_error(req, 401, "unauthorized");
     }
 
@@ -428,7 +428,7 @@ static esp_err_t admin_config_handler(httpd_req_t *req)
 
     if(n <= 0)
     {
-        ESP_LOGW(TAG_SRV, "Empty body or read error (n=%d)", n);
+        ESP_LOGW(TAG, "Empty body or read error (n=%d)", n);
         return send_json_error(req, 400, "empty body");
     }
 
@@ -439,7 +439,7 @@ static esp_err_t admin_config_handler(httpd_req_t *req)
     if(root == NULL || !cJSON_IsObject(root))
     {
         if(root) cJSON_Delete(root);
-        ESP_LOGW(TAG_SRV, "Invalid JSON: %s", body);
+        ESP_LOGW(TAG, "Invalid JSON: %s", body);
         return send_json_error(req, 400, "invalid json");
     }
 
@@ -452,7 +452,7 @@ static esp_err_t admin_config_handler(httpd_req_t *req)
     if(err != ESP_OK)
     {
         cJSON_Delete(root);
-        ESP_LOGE(TAG_SRV, "app_config_load failed: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "app_config_load failed: %s", esp_err_to_name(err));
         return send_json_error(req, 500, "load failed");
     }
 
@@ -476,7 +476,7 @@ static esp_err_t admin_config_handler(httpd_req_t *req)
         if(!is_mqtt && !is_mqtts)
         {
             cJSON_Delete(root);
-            ESP_LOGW(TAG_SRV, "Invalid URI: '%s'", uri);
+            ESP_LOGW(TAG, "Invalid URI: '%s'", uri);
             return send_json_error(req, 400, "invalid broker uri");
         }
 
@@ -488,7 +488,7 @@ static esp_err_t admin_config_handler(httpd_req_t *req)
 
         strlcpy(cfg.mqtt_uri, uri, sizeof(cfg.mqtt_uri));
         changed = true;
-        ESP_LOGW(TAG_SRV, "  broker -> '%s'", cfg.mqtt_uri);
+        ESP_LOGW(TAG, "  broker -> '%s'", cfg.mqtt_uri);
     }
 
     /* Wi-Fi SSID */
@@ -505,7 +505,7 @@ static esp_err_t admin_config_handler(httpd_req_t *req)
         strlcpy(cfg.wifi_ssid, ssid_item->valuestring,
                 sizeof(cfg.wifi_ssid));
         changed = true;
-        ESP_LOGW(TAG_SRV, "  wifi_ssid -> '%s'", cfg.wifi_ssid);
+        ESP_LOGW(TAG, "  wifi_ssid -> '%s'", cfg.wifi_ssid);
     }
 
     /* Wi-Fi password */
@@ -522,7 +522,7 @@ static esp_err_t admin_config_handler(httpd_req_t *req)
         strlcpy(cfg.wifi_password, pass_item->valuestring,
                 sizeof(cfg.wifi_password));
         changed = true;
-        ESP_LOGW(TAG_SRV, "  wifi_password -> *** (hidden)");
+        ESP_LOGW(TAG, "  wifi_password -> *** (hidden)");
     }
 
     /* HMAC secret (optional) */
@@ -563,7 +563,7 @@ static esp_err_t admin_config_handler(httpd_req_t *req)
 
         strlcpy(cfg.hmac_secret, s, sizeof(cfg.hmac_secret));
         changed = true;
-        ESP_LOGW(TAG_SRV, "  hmac_secret -> %s",
+        ESP_LOGW(TAG, "  hmac_secret -> %s",
                  (slen == 0) ? "(disabled)" : "*** (set)");
     }
 
@@ -571,7 +571,7 @@ static esp_err_t admin_config_handler(httpd_req_t *req)
 
     if(!changed)
     {
-        ESP_LOGW(TAG_SRV, "No valid fields in the JSON");
+        ESP_LOGW(TAG, "No valid fields in the JSON");
         return send_json_error(req, 400, "no valid fields");
     }
 
@@ -582,14 +582,14 @@ static esp_err_t admin_config_handler(httpd_req_t *req)
 
     if(err != ESP_OK)
     {
-        ESP_LOGE(TAG_SRV, "app_config_save failed: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "app_config_save failed: %s", esp_err_to_name(err));
         return send_json_error(req, 500, "save failed");
     }
 
     /* -------------------------------------------------------------------------
      * 7) Respond and reboot
      * ---------------------------------------------------------------------- */
-    ESP_LOGI(TAG_SRV, "Configuration updated - reboot in 1.5 s");
+    ESP_LOGI(TAG, "Configuration updated - reboot in 1.5 s");
     send_json_ok(req, "{\"status\":\"ok\",\"action\":\"rebooting\"}");
 
     vTaskDelay(pdMS_TO_TICKS(1500));
@@ -620,7 +620,7 @@ static esp_err_t update_post_handler(httpd_req_t *req)
     if(!rate_limit_check(req))
         return send_rate_limited(req);
 
-    ESP_LOGI(TAG_SRV, "POST /update from %s (content_length=%d)",
+    ESP_LOGI(TAG, "POST /update from %s (content_length=%d)",
              req->uri, req->content_len);
 
     /* -------------------------------------------------------------------------
@@ -633,19 +633,22 @@ static esp_err_t update_post_handler(httpd_req_t *req)
      *
      * If CONFIG_LOCKMAXXING_OTA_WARMUP_S == 0, the check is skipped.
      * ---------------------------------------------------------------------- */
-    int64_t uptime_s = esp_timer_get_time() / 1000000;
+    int64_t uptime_s64 = esp_timer_get_time() / 1000000;
 
-    if(uptime_s < CONFIG_LOCKMAXXING_OTA_WARMUP_S)
+    if(uptime_s64 < CONFIG_LOCKMAXXING_OTA_WARMUP_S)
     {
-        int remaining = CONFIG_LOCKMAXXING_OTA_WARMUP_S - (int)uptime_s;
+        /* Safe narrowing: uptime_s64 is in [0, WARMUP_S) here, and WARMUP_S
+        * is bounded by Kconfig at 3600. */
+        int uptime_s = (int)uptime_s64;
+        int remaining = CONFIG_LOCKMAXXING_OTA_WARMUP_S - uptime_s;
 
-        ESP_LOGW(TAG_SRV, "OTA rejected: warmup (uptime=%llds, %ds left)",
-                 (long long)uptime_s, remaining);
+        ESP_LOGW(TAG, "OTA rejected: warmup (uptime=%ds, %ds left)",
+                uptime_s, remaining);
 
         char body[128];
         snprintf(body, sizeof(body),
-                 "{\"error\":\"warmup\",\"uptime_s\":%lld,\"retry_in_s\":%d}",
-                 (long long)uptime_s, remaining);
+                "{\"error\":\"warmup\",\"uptime_s\":%d,\"retry_in_s\":%d}",
+                uptime_s, remaining);
 
         httpd_resp_set_status(req, "503 Service Unavailable");
         httpd_resp_set_hdr(req, "Retry-After", "60");
@@ -662,19 +665,19 @@ static esp_err_t update_post_handler(httpd_req_t *req)
        current != OTA_STATE_SUCCESS &&
        current != OTA_STATE_ERROR)
     {
-        ESP_LOGW(TAG_SRV, "OTA already in progress (state=%d)", (int)current);
+        ESP_LOGW(TAG, "OTA already in progress (state=%d)", (int)current);
         return send_json_error(req, 409, "update already in progress");
     }
 
     if(g_upload_mutex == NULL)
     {
-        ESP_LOGE(TAG_SRV, "Upload mutex not initialized");
+        ESP_LOGE(TAG, "Upload mutex not initialized");
         return send_json_error(req, 500, "server not initialized");
     }
 
     if(xSemaphoreTake(g_upload_mutex, 0) != pdTRUE)
     {
-        ESP_LOGW(TAG_SRV, "Upload already in progress - rejecting");
+        ESP_LOGW(TAG, "Upload already in progress - rejecting");
         return send_json_error(req, 409, "update already in progress");
     }
 
@@ -694,7 +697,7 @@ static esp_err_t update_post_handler(httpd_req_t *req)
 #define SRV_FAIL(code, msg)                                                    \
     do {                                                                       \
         err = (code);                                                          \
-        ESP_LOGE(TAG_SRV, "%s", (msg));                                        \
+        ESP_LOGE(TAG, "%s", (msg));                                        \
         send_json_error(req, 500, (msg));                                      \
         goto cleanup;                                                          \
     } while (0)
@@ -714,7 +717,7 @@ static esp_err_t update_post_handler(httpd_req_t *req)
     if((size_t)req->content_len > update_part->size)
         SRV_FAIL(ESP_ERR_INVALID_SIZE, "image larger than partition");
 
-    ESP_LOGI(TAG_SRV, "Writing to '%s' (offset=0x%08lx, max=%lu B)",
+    ESP_LOGI(TAG, "Writing to '%s' (offset=0x%08lx, max=%lu B)",
              update_part->label,
              (unsigned long)update_part->address,
              (unsigned long)update_part->size);
@@ -758,7 +761,7 @@ static esp_err_t update_post_handler(httpd_req_t *req)
         if(n == HTTPD_SOCK_ERR_TIMEOUT)
         {
             consecutive_timeouts++;
-            ESP_LOGW(TAG_SRV, "Timeout %d/%d in httpd_req_recv",
+            ESP_LOGW(TAG, "Timeout %d/%d in httpd_req_recv",
                      consecutive_timeouts, OTA_SERVER_MAX_RECV_TIMEOUTS);
 
             if(consecutive_timeouts >= OTA_SERVER_MAX_RECV_TIMEOUTS)
@@ -789,7 +792,7 @@ static esp_err_t update_post_handler(httpd_req_t *req)
         total_received += (size_t)n;
     }
 
-    ESP_LOGI(TAG_SRV, "Received %zu bytes", total_received);
+    ESP_LOGI(TAG, "Received %zu bytes", total_received);
 
     /* -------------------------------------------------------------------------
      * 6) Validate SHA-256 (if the client sent the header)
@@ -802,7 +805,7 @@ static esp_err_t update_post_handler(httpd_req_t *req)
     if(err != ESP_OK)
         SRV_FAIL(err, "sha256 finish failed");
 
-    ESP_LOGI(TAG_SRV, "Computed SHA-256: %s", computed_hex);
+    ESP_LOGI(TAG, "Computed SHA-256: %s", computed_hex);
 
     char   expected_hdr[OTA_SERVER_SHA_HDR_MAX];
     size_t hdr_len = sizeof(expected_hdr);
@@ -813,11 +816,11 @@ static esp_err_t update_post_handler(httpd_req_t *req)
         if(!ota_sha256_hex_equals(computed_hex, expected_hdr))
             SRV_FAIL(ESP_ERR_INVALID_CRC, "sha256 mismatch");
 
-        ESP_LOGI(TAG_SRV, "SHA-256 matches the header");
+        ESP_LOGI(TAG, "SHA-256 matches the header");
     }
     else
     {
-        ESP_LOGW(TAG_SRV, "X-SHA256 header missing - integrity NOT verified");
+        ESP_LOGW(TAG, "X-SHA256 header missing - integrity NOT verified");
     }
 
     /* -------------------------------------------------------------------------
@@ -848,7 +851,7 @@ static esp_err_t update_post_handler(httpd_req_t *req)
     send_json_ok(req, ok_body);
     ota_set_state(OTA_STATE_SUCCESS);
     reboot_pending = true;
-    ESP_LOGI(TAG_SRV, "OTA applied - reboot in %d ms", OTA_SERVER_REBOOT_DELAY_MS);
+    ESP_LOGI(TAG, "OTA applied - reboot in %d ms", OTA_SERVER_REBOOT_DELAY_MS);
 
 cleanup:
     /* Release handler-internal resources (sha, ota_handle, buf mutex). */
@@ -874,14 +877,14 @@ cleanup:
         /* KEEP the mutex during the delay: block new POSTs (409) until the
          * reboot happens. No second request can start a concurrent upload
          * to s_upload_buf. */
-        ESP_LOGI(TAG_SRV, "Reboot in %d ms (mutex held - uploads "
+        ESP_LOGI(TAG, "Reboot in %d ms (mutex held - uploads "
                           "blocked with 409 until then)",
                  OTA_SERVER_REBOOT_DELAY_MS);
         vTaskDelay(pdMS_TO_TICKS(OTA_SERVER_REBOOT_DELAY_MS));
         esp_restart();
 
         /* Only executed if esp_restart() fails. Explicit error log. */
-        ESP_LOGE(TAG_SRV, "esp_restart() returned unexpectedly!");
+        ESP_LOGE(TAG, "esp_restart() returned unexpectedly!");
     }
 
     /* We only reach here if there was NO reboot (upload failure) or if
@@ -913,7 +916,7 @@ static esp_err_t status_get_handler(httpd_req_t *req)
     const esp_partition_t *running = esp_ota_get_running_partition();
     const esp_partition_t *next    = esp_ota_get_next_update_partition(NULL);
 
-    int64_t uptime_ms = esp_timer_get_time() / 1000;
+    uint32_t uptime_s = (uint32_t)(esp_timer_get_time() / 1000000);
 
     /* -- Module metrics -- */
     stats_snapshot_t st;
@@ -951,7 +954,7 @@ static esp_err_t status_get_handler(httpd_req_t *req)
     int n = snprintf(body, sizeof(body),
         "{"
         "\"state\":\"%s\","
-        "\"uptime_ms\":%lld,"
+        "\"uptime_s\":%u,"
         "\"running\":\"%s\","
         "\"next\":\"%s\","
         "\"pending_verify\":%s,"
@@ -977,7 +980,7 @@ static esp_err_t status_get_handler(httpd_req_t *req)
         "\"last_error\":%s"
         "}",
         sm_get_state_name(sm_get_state()),
-        (long long)uptime_ms,
+        (unsigned)uptime_s,
         running ? running->label : "unknown",
         next    ? next->label    : "none",
         ota_is_pending_verify() ? "true" : "false",
@@ -1008,7 +1011,7 @@ static esp_err_t status_get_handler(httpd_req_t *req)
 
     if(n < 0 || (size_t)n >= sizeof(body))
     {
-        ESP_LOGE(TAG_SRV, "status: snprintf truncated (%d bytes, buffer %zu)",
+        ESP_LOGE(TAG, "status: snprintf truncated (%d bytes, buffer %zu)",
                  n, sizeof(body));
         return send_json_error(req, 500, "status serialization overflow");
     }
@@ -1073,7 +1076,7 @@ static esp_err_t build_ssl_config(httpd_ssl_config_t *cfg, uint16_t port)
     /* Defensive check: certificate and key are mandatory. */
     if(cfg->servercert_len < 30 || cfg->prvtkey_len < 30)
     {
-        ESP_LOGE(TAG_SRV, "Certificate or key has suspicious length "
+        ESP_LOGE(TAG, "Certificate or key has suspicious length "
                           "(cert=%u, key=%u) - certs.h empty?",
                  (unsigned)cfg->servercert_len,
                  (unsigned)cfg->prvtkey_len);
@@ -1087,7 +1090,7 @@ static esp_err_t build_ssl_config(httpd_ssl_config_t *cfg, uint16_t port)
     if(strstr(cert_str, "-----BEGIN CERTIFICATE-----") == NULL ||
        strstr(cert_str, "-----END CERTIFICATE-----")   == NULL)
     {
-        ESP_LOGE(TAG_SRV, "Certificate does not look like PEM "
+        ESP_LOGE(TAG, "Certificate does not look like PEM "
                           "(missing BEGIN or END marker)");
         return ESP_ERR_INVALID_STATE;
     }
@@ -1095,7 +1098,7 @@ static esp_err_t build_ssl_config(httpd_ssl_config_t *cfg, uint16_t port)
     if(strstr(key_str, "-----BEGIN") == NULL ||
        strstr(key_str, "-----END")   == NULL)
     {
-        ESP_LOGE(TAG_SRV, "Private key does not look like PEM "
+        ESP_LOGE(TAG, "Private key does not look like PEM "
                           "(missing BEGIN or END marker)");
         return ESP_ERR_INVALID_STATE;
     }
@@ -1124,12 +1127,12 @@ static esp_err_t register_handler(httpd_handle_t server,
 
     if(err != ESP_OK)
     {
-        ESP_LOGE(TAG_SRV, "Failed to register %s: %s",
+        ESP_LOGE(TAG, "Failed to register %s: %s",
                  uri->uri, esp_err_to_name(err));
         return err;
     }
 
-    ESP_LOGI(TAG_SRV, "Handler registered: %s %s",
+    ESP_LOGI(TAG, "Handler registered: %s %s",
              uri->method == HTTP_GET ? "GET" : "POST", uri->uri);
     return ESP_OK;
 }
@@ -1145,7 +1148,7 @@ static void log_listen_address(uint16_t port)
 
     if(netif == NULL)
     {
-        ESP_LOGW(TAG_SRV, "Wi-Fi not initialized yet - server listening on "
+        ESP_LOGW(TAG, "Wi-Fi not initialized yet - server listening on "
                           "0.0.0.0:%u (reachable after Wi-Fi connects)",
                  (unsigned)port);
         return;
@@ -1156,17 +1159,17 @@ static void log_listen_address(uint16_t port)
     if(esp_netif_get_ip_info(netif, &ip_info) != ESP_OK ||
        ip_info.ip.addr == 0)
     {
-        ESP_LOGW(TAG_SRV, "Wi-Fi has no IP yet - server listening on "
+        ESP_LOGW(TAG, "Wi-Fi has no IP yet - server listening on "
                           "0.0.0.0:%u (reachable after DHCP)",
                  (unsigned)port);
         return;
     }
 
-    ESP_LOGI(TAG_SRV, "HTTPS server active at https://" IPSTR ":%u",
+    ESP_LOGI(TAG, "HTTPS server active at https://" IPSTR ":%u",
              IP2STR(&ip_info.ip), (unsigned)port);
-    ESP_LOGI(TAG_SRV, "  POST /update  (body = firmware.bin)");
-    ESP_LOGI(TAG_SRV, "  GET  /status  (diagnostics)");
-    ESP_LOGW(TAG_SRV, "Certificate is self-signed - use -k in curl or "
+    ESP_LOGI(TAG, "  POST /update  (body = firmware.bin)");
+    ESP_LOGI(TAG, "  GET  /status  (diagnostics)");
+    ESP_LOGW(TAG, "Certificate is self-signed - use -k in curl or "
                       "--insecure in the Python client");
 }
 
@@ -1177,13 +1180,13 @@ static void pull_ota_result_cb(esp_err_t result, const char *msg)
 {
     if(result == ESP_OK)
     {
-        ESP_LOGI(TAG_SRV, "Pull OTA applied - reboot in 2 s");
+        ESP_LOGI(TAG, "Pull OTA applied - reboot in 2 s");
         vTaskDelay(pdMS_TO_TICKS(2000));
         esp_restart();
     }
     else
     {
-        ESP_LOGE(TAG_SRV, "Pull OTA failed: %s", msg);
+        ESP_LOGE(TAG, "Pull OTA failed: %s", msg);
     }
 }
 
@@ -1193,19 +1196,21 @@ static esp_err_t pull_ota_post_handler(httpd_req_t *req)
         return send_rate_limited(req);
 
     /* Warmup */
-    int64_t uptime_s = esp_timer_get_time() / 1000000;
+    int64_t uptime_s64 = esp_timer_get_time() / 1000000;
 
-    if(uptime_s < CONFIG_LOCKMAXXING_OTA_WARMUP_S)
+    if(uptime_s64 < CONFIG_LOCKMAXXING_OTA_WARMUP_S)
     {
-        int remaining = CONFIG_LOCKMAXXING_OTA_WARMUP_S - (int)uptime_s;
+        int uptime_s = (int)uptime_s64;
+        int remaining = CONFIG_LOCKMAXXING_OTA_WARMUP_S - uptime_s;
 
-        ESP_LOGW(TAG_SRV, "pull-ota rejected: warmup (uptime=%llds, %ds left)",
-                 (long long)uptime_s, remaining);
+        ESP_LOGW(TAG, "pull-ota rejected: warmup (uptime=%ds, %ds left)",
+                uptime_s, remaining);
 
         char body[128];
         snprintf(body, sizeof(body),
-                 "{\"error\":\"warmup\",\"uptime_s\":%lld,\"retry_in_s\":%d}",
-                 (long long)uptime_s, remaining);
+                "{\"error\":\"warmup\",\"uptime_s\":%d,\"retry_in_s\":%d}",
+                uptime_s, remaining);
+
         httpd_resp_set_status(req, "503 Service Unavailable");
         httpd_resp_set_hdr(req, "Retry-After", "60");
         httpd_resp_set_type(req, "application/json");
@@ -1231,7 +1236,7 @@ static esp_err_t pull_ota_post_handler(httpd_req_t *req)
 
         if(n <= 0)
         {
-            ESP_LOGE(TAG_SRV, "pull-ota: recv failed (n=%d)", n);
+            ESP_LOGE(TAG, "pull-ota: recv failed (n=%d)", n);
             return send_json_error(req, 500, "recv failed");
         }
 
@@ -1262,7 +1267,7 @@ static esp_err_t pull_ota_post_handler(httpd_req_t *req)
     snprintf(sha, sizeof(sha), "%s", sha_item->valuestring);
     cJSON_Delete(root);
 
-    ESP_LOGI(TAG_SRV, "Pull OTA: url=%s", url);
+    ESP_LOGI(TAG, "Pull OTA: url=%s", url);
 
     /* Reject if an OTA is already in progress */
     if(g_ota_busy)
@@ -1273,7 +1278,7 @@ static esp_err_t pull_ota_post_handler(httpd_req_t *req)
 
     if(err != ESP_OK)
     {
-        ESP_LOGE(TAG_SRV, "ota_https_update_start failed: %s",
+        ESP_LOGE(TAG, "ota_https_update_start failed: %s",
                  esp_err_to_name(err));
         return send_json_error(req, 500, "failed to start pull");
     }
@@ -1295,7 +1300,7 @@ static esp_err_t factory_reset_handler(httpd_req_t *req)
     if(!rate_limit_check(req))
         return send_rate_limited(req);
 
-    ESP_LOGW(TAG_SRV, "Factory reset requested - erasing NVS");
+    ESP_LOGW(TAG, "Factory reset requested - erasing NVS");
 
     /* Same protection as /admin/config */
     if(CONFIG_LOCKMAXXING_ADMIN_TOKEN[0] == '\0')
@@ -1313,7 +1318,7 @@ static esp_err_t factory_reset_handler(httpd_req_t *req)
 
     if(err != ESP_OK)
     {
-        ESP_LOGE(TAG_SRV, "app_config_erase() failed: %s",
+        ESP_LOGE(TAG, "app_config_erase() failed: %s",
                  esp_err_to_name(err));
         return send_json_error(req, 500, "erase failed");
     }
@@ -1321,7 +1326,7 @@ static esp_err_t factory_reset_handler(httpd_req_t *req)
     /* Respond BEFORE rebooting (allows the client to receive the 200) */
     send_json_ok(req, "{\"status\":\"ok\",\"action\":\"factory_reset\"}");
 
-    ESP_LOGI(TAG_SRV, "NVS erased - reboot in 1 s to provisioning mode");
+    ESP_LOGI(TAG, "NVS erased - reboot in 1 s to provisioning mode");
     vTaskDelay(pdMS_TO_TICKS(1000));
     esp_restart();
     return ESP_OK;
@@ -1343,7 +1348,7 @@ esp_err_t ota_local_server_start(uint16_t port)
     /* 1) Idempotency check FIRST (before creating anything) */
     if(g_httpd != NULL)
     {
-        ESP_LOGW(TAG_SRV, "Server already running (port %u)",
+        ESP_LOGW(TAG, "Server already running (port %u)",
                  (unsigned)g_server_port);
         return ESP_ERR_INVALID_STATE;
     }
@@ -1358,7 +1363,7 @@ esp_err_t ota_local_server_start(uint16_t port)
 
         if(s_upload_buf_mutex == NULL)
         {
-            ESP_LOGE(TAG_SRV, "Failed to create upload buffer mutex");
+            ESP_LOGE(TAG, "Failed to create upload buffer mutex");
             return ESP_ERR_NO_MEM;
         }
     }
@@ -1373,7 +1378,7 @@ esp_err_t ota_local_server_start(uint16_t port)
 
         if(g_upload_mutex == NULL)
         {
-            ESP_LOGE(TAG_SRV, "Failed to create upload mutex");
+            ESP_LOGE(TAG, "Failed to create upload mutex");
             return ESP_ERR_NO_MEM;
         }
     }
@@ -1384,7 +1389,7 @@ esp_err_t ota_local_server_start(uint16_t port)
 
     if(err != ESP_OK)
     {
-        ESP_LOGE(TAG_SRV, "build_ssl_config() failed: %s",
+        ESP_LOGE(TAG, "build_ssl_config() failed: %s",
                  esp_err_to_name(err));
         goto fail_mutex;
     }
@@ -1395,7 +1400,7 @@ esp_err_t ota_local_server_start(uint16_t port)
 
     if(err != ESP_OK || server == NULL)
     {
-        ESP_LOGE(TAG_SRV, "httpd_ssl_start() failed: %s",
+        ESP_LOGE(TAG, "httpd_ssl_start() failed: %s",
                  esp_err_to_name(err));
         /* If httpd_ssl_start returned an error, 'server' may be undefined;
          * force NULL so cleanup does not try to stop something invalid. */
@@ -1404,7 +1409,7 @@ esp_err_t ota_local_server_start(uint16_t port)
         goto fail_mutex;
     }
 
-    ESP_LOGI(TAG_SRV, "httpd started (handle=%p)", (void *)server);
+    ESP_LOGI(TAG, "httpd started (handle=%p)", (void *)server);
 
     /* 6) Register /update. On failure, undo the httpd. */
     err = register_handler(server, &uri_post_update);
@@ -1444,7 +1449,7 @@ esp_err_t ota_local_server_start(uint16_t port)
     log_listen_address(port);
 
 #if CONFIG_LOCKMAXXING_OTA_PULL_ENDPOINT_ENABLE
-    ESP_LOGI(TAG_SRV, "  POST /pull-ota (JSON url+sha256)");
+    ESP_LOGI(TAG, "  POST /pull-ota (JSON url+sha256)");
 #endif
 
     return ESP_OK;
@@ -1476,7 +1481,7 @@ esp_err_t ota_local_server_stop(void)
     if(g_httpd == NULL)
         return ESP_ERR_INVALID_STATE;
 
-    ESP_LOGI(TAG_SRV, "Stopping HTTPS server...");
+    ESP_LOGI(TAG, "Stopping HTTPS server...");
 
     /*
      * httpd_ssl_stop() is blocking: it signals the server tasks and waits
@@ -1487,7 +1492,7 @@ esp_err_t ota_local_server_stop(void)
 
     if(err != ESP_OK)
     {
-        ESP_LOGE(TAG_SRV, "httpd_ssl_stop() failed: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "httpd_ssl_stop() failed: %s", esp_err_to_name(err));
         /* Proceed with cleanup anyway - leaving g_httpd != NULL after a
          * failed stop would allow double-stop, which is worse. */
     }
@@ -1502,7 +1507,7 @@ esp_err_t ota_local_server_stop(void)
     g_httpd       = NULL;
     g_server_port = 0;
 
-    ESP_LOGI(TAG_SRV, "HTTPS server stopped");
+    ESP_LOGI(TAG, "HTTPS server stopped");
     return err;
 }
 

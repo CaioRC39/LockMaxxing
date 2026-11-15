@@ -436,13 +436,29 @@ void app_main(void)
     }
 
     /* -------------------------------------------------------------------------
-     * 8) MQTT (only if Wi-Fi is up)
+     * 8) MQTT (only if critical hardware passed and Wi-Fi is up)
+     *
+     * critical_ok is already known here (determined by the actuator and
+     * camera self-tests in steps 4 and 5). Skipping mqtt_init() when it
+     * is false avoids connecting to the broker only to disconnect 15 s
+     * later (policy REBOOT) or to stay connected without ever publishing
+     * anything (policy RECOVERY) or to consume resources pointlessly
+     * (policy HALT).
+     *
+     * mqtt_is_connected(), mqtt_get_stats() and mqtt_get_event_group()
+     * remain safe to call after this skip: they check !s_initialized
+     * internally and return false/zero/NULL. The /status endpoint
+     * therefore reports mqtt_connected: false correctly.
      * ---------------------------------------------------------------------- */
 
-    if(network_ok)
+    if(!critical_ok)
+    {
+        ESP_LOGW(TAG, "Critical hardware failed - MQTT not initialized "
+                      "(device will enter the configured failure policy)");
+    }
+    else if(network_ok)
     {
         err = mqtt_init();
-
         if(err != ESP_OK)
         {
             ESP_LOGE(TAG, "Failed to initialize MQTT: %s",
@@ -452,7 +468,6 @@ void app_main(void)
         else
         {
             err = mqtt_wait_connected(CONFIG_MQTT_CONNECT_TIMEOUT_MS);
-
             if(err != ESP_OK)
             {
                 ESP_LOGW(TAG, "MQTT did not connect in %d ms: %s",

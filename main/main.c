@@ -12,12 +12,13 @@
  *   3. Boot info (chip, PSRAM, reset reason)
  *   4. Actuators init + quick self-test (LEDs, buzzer, servo)
  *   5. Camera init + test capture
- *   6. Wi-Fi init + wait connected (timeout)
- *   7. MQTT init + wait connected (timeout)
- *   8. Boot confirmation (cancels rollback if critical OK)
- *   9. FreeRTOS task start
- *  10. Local HTTPS OTA server (optional)
- *  11. app_main returns - tasks take over
+ *   6. Provisioning portal (if not yet provisioned)
+ *   7. Wi-Fi init + wait connected (timeout)
+ *   8. MQTT init + wait connected (timeout)
+ *   9. Boot confirmation (cancels rollback if critical OK)
+ *  10. FreeRTOS task start
+ *  11. Local HTTPS OTA server (optional)
+ *  12. app_main returns - tasks take over
  *
  * Compatible with ESP-IDF 6.1.0 / target esp32s3.
  * ========================================================================== */
@@ -201,12 +202,15 @@ void app_main(void)
     ESP_LOGI(TAG, "BOOT CHECK: provisioned=%d, ssid='%s' (len=%zu)",
              cfg.provisioned, cfg.wifi_ssid, strlen(cfg.wifi_ssid));
 
-    if(!cfg.provisioned)
-    {
-        /* First boot or factory reset: portal mode */
-        ESP_LOGI(TAG, "Not provisioned - starting configuration portal");
-        wifi_provisioning_run();   /* does not return on success */
-    }
+    /* NOTE: the provisioning-portal decision is made LATER (just before
+     * wifi_init), after all hardware self-tests have run. This ensures
+     * that on a non-provisioned boot the user still sees:
+     *   - the boot_info logs (chip, PSRAM, reset reason)
+     *   - the WS2812 status LED initialized
+     *   - the actuator self-test (green/red/beep/servo)
+     *   - the camera self-test result
+     *   - the factory reset button is active (F2-6)
+     * before being asked to configure the portal. */
 
     ESP_LOGI(TAG, "Configuration found: SSID='%s'", cfg.wifi_ssid);
 
@@ -326,7 +330,39 @@ void app_main(void)
     }
 
     /* -------------------------------------------------------------------------
-     * 6) Wi-Fi
+     * 6) Provisioning portal (if not yet provisioned)
+     * -------------------------------------------------------------------------
+     *
+     * Placed here - after all hardware self-tests - so that on a first
+     * boot the user sees the LED, actuator and camera diagnostics before
+     * being asked to configure Wi-Fi.
+     *
+     * wifi_provisioning_run() does not return: it reboots the board on
+     * both success (via the /save handler) and timeout (via the timer
+     * callback). On the next boot, cfg.provisioned will be true and the
+     * flow continues directly to wifi_init() below.
+     * ---------------------------------------------------------------------- */
+
+    if(!cfg.provisioned)
+    {
+        if(!critical_ok)
+        {
+            ESP_LOGE(TAG, "Hardware self-test FAILED but device is not "
+                          "provisioned. The portal will still open, but "
+                          "expect the device to reboot into a failure "
+                          "loop after configuration.");
+            ESP_LOGE(TAG, "Consider reflashing firmware or checking the "
+                          "camera/actuator hardware before proceeding.");
+        }
+
+        ESP_LOGI(TAG, "Not provisioned - starting configuration portal");
+        wifi_provisioning_run();   /* does not return on success or timeout */
+    }
+
+    ESP_LOGI(TAG, "Configuration found: SSID='%s'", cfg.wifi_ssid);
+
+    /* -------------------------------------------------------------------------
+     * 7) Wi-Fi
      * ---------------------------------------------------------------------- */
 
     err = wifi_init();
@@ -353,7 +389,7 @@ void app_main(void)
     }
 
     /* -------------------------------------------------------------------------
-     * 7) MQTT (only if Wi-Fi is up)
+     * 8) MQTT (only if Wi-Fi is up)
      * ---------------------------------------------------------------------- */
 
     if(network_ok)
@@ -390,7 +426,7 @@ void app_main(void)
     }
 
     /* -------------------------------------------------------------------------
-     * 8) Boot confirmation (rollback)
+     * 9) Boot confirmation (rollback)
      * ---------------------------------------------------------------------- */
 
     if(critical_ok)
@@ -461,7 +497,7 @@ void app_main(void)
     }
 
     /* -------------------------------------------------------------------------
-     * 9) Task start
+     * 10) Task start
      * ---------------------------------------------------------------------- */
 
     err = tasks_start_all();
@@ -475,7 +511,7 @@ void app_main(void)
     ESP_LOGI(TAG, "Tasks started - app_main returning");
 
     /* -------------------------------------------------------------------------
-     * 10) Local HTTPS OTA server (optional, non-critical)
+     * 11) Local HTTPS OTA server (optional, non-critical)
      * ---------------------------------------------------------------------- */
 
     err = ota_local_server_start(OTA_DEFAULT_LOCAL_PORT);
@@ -493,7 +529,7 @@ void app_main(void)
     }
 
     /* -------------------------------------------------------------------------
-     * 11) End
+     * 12) End
      * -------------------------------------------------------------------------
      * No loop here. The tasks take over. The FreeRTOS task running app_main
      * deletes itself after returning.

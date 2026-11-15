@@ -1,43 +1,46 @@
 /* =============================================================================
- * main/config.h - Configuração centralizada do firmware
+ * main/config.h - Centralized firmware configuration
  * =============================================================================
  *
- * Nenhum outro arquivo deve conter números mágicos ou credenciais.
- * Tudo o que é ajustável vive aqui.
+ * No other file should contain magic numbers or credentials.
+ * Everything tunable lives here.
  *
- * Organização:
- *   1. Credenciais e broker MQTT (EDITE ANTES DE COMPILAR)
- *   2. Tópicos MQTT
- *   3. Pinagem dos atuadores
- *   4. Pinagem da câmera OV5640 (ESP32-S3 CAM N16R8)
- *   5. Parâmetros da câmera
- *   6. Parâmetros dos atuadores (servo, buzzer)
- *   7. Protocolo de fragmentação MQTT
- *   8. Timeouts e parâmetros de rede
- *   9. Tamanhos de stack e prioridades das tasks
- *  10. Constantes de diagnóstico
+ * Layout:
+ *   1. Credentials and MQTT broker (EDIT BEFORE COMPILING)
+ *   2. MQTT topics
+ *   3. Actuator pinout
+ *   4. OV5640 camera pinout (ESP32-S3 CAM N16R8)
+ *   5. Camera parameters
+ *   6. Actuator parameters (servo, buzzer)
+ *   7. MQTT fragmentation protocol
+ *   8. Timeouts and network parameters
+ *   9. Task stacks and priorities
+ *  10. Diagnostic constants
  *
- * Compatível com ESP-IDF 6.1.0 / target esp32s3.
+ * Compatible with ESP-IDF 6.1.0 / target esp32s3.
  * ========================================================================== */
 
 #ifndef CONFIG_H
 #define CONFIG_H
 
-#include "sdkconfig.h"   // garante que as macros CONFIG_* estejam visíveis
+/* ESP-IDF dependencies */
+#include "sdkconfig.h"   /* ensures the CONFIG_* macros are visible */
 
 /* =============================================================================
- * 1. CREDENCIAIS E BROKER MQTT - EDITE ESTES VALORES ANTES DE COMPILAR
+ * 1. CREDENTIALS AND MQTT BROKER - EDIT THESE VALUES BEFORE COMPILING
  * =============================================================================
  *
- * Os valores abaixo são PLACEHOLDERS. Substitua pelos da sua rede.
- * Se você esquecer de trocar, o compilador emite #warning (ver abaixo).
+ * The values below are PLACEHOLDERS. Replace them with your network
+ * values. If you forget to change them, the build still succeeds but the
+ * device will not connect - check the runtime logs.
  *
- * Em produção, migrar para Kconfig (menuconfig): ver README, seção
- * "Melhorias futuras".
+ * In production, prefer Kconfig (menuconfig): see the README, section
+ * "Future improvements".
  * ========================================================================== */
 
- // As credenciais vêm do Kconfig (menuconfig).
-// Os fallbacks abaixo só são usados se a opção não existir (proteção extra).
+/* The credentials come from Kconfig (menuconfig).
+ * The fallbacks below are only used if the option does not exist (extra
+ * protection). */
 /* --- Wi-Fi --- */
 #ifndef CONFIG_LOCKMAXXING_WIFI_SSID
 #define CONFIG_LOCKMAXXING_WIFI_SSID       "myssid"
@@ -51,7 +54,7 @@
 #define CONFIG_WIFI_RETRY_DELAY_MS  3000
 
 
-/* --- Broker MQTT --- */
+/* --- MQTT broker --- */
 #ifndef CONFIG_LOCKMAXXING_MQTT_BROKER_URI
 #define CONFIG_LOCKMAXXING_MQTT_BROKER_URI "mqtt://192.168.1.100:1883"
 #endif
@@ -69,18 +72,32 @@
 #endif
 
 
+/* --- Critical-failure policy (see Kconfig: LOCKMAXXING_CRITICAL_FAILURE_POLICY) ---
+ * Used by main.c to decide what to do when a critical hardware self-test
+ * fails on a non-OTA boot:
+ *   0 = reboot loop (15 s)
+ *   1 = recovery mode (Wi-Fi + OTA server + idle loop)
+ *   2 = halt (red LED + buzzer)
+ * Fallback applies only if the Kconfig entry is missing (e.g., host build
+ * without sdkconfig, or a build done before 'idf.py reconfigure'). */
+#ifndef CONFIG_LOCKMAXXING_CRITICAL_FAILURE_POLICY
+#define CONFIG_LOCKMAXXING_CRITICAL_FAILURE_POLICY 1
+#endif
+
+
 /* =============================================================================
- * 2. TÓPICOS MQTT
+ * 2. MQTT TOPICS
  * =============================================================================
  *
- * Protocolo de três tópicos:
+ * Three-topic protocol:
  *
- *   <base>/image    - ESP32 publica cada chunk da imagem (binário + header)
- *   <base>/result   - servidor publica o resultado em JSON
- *   <base>/request  - ESP32 publica "vou enviar" (metadados antes dos chunks)
+ *   <base>/image    - ESP32 publishes each image chunk (binary + header)
+ *   <base>/result   - server publishes the result in JSON
+ *   <base>/request  - ESP32 publishes "I am about to send" (metadata
+ *                     before the chunks)
  *
- * O sufixo "request" carrega JSON com {id, total_chunks, sha256_prefix}.
- * O servidor usa esses dados para alocar buffer e conferir integridade.
+ * The "request" suffix carries JSON with {id, total_chunks, sha256_prefix}.
+ * The server uses these fields to allocate a buffer and check integrity.
  * ========================================================================== */
 
 #define CONFIG_MQTT_TOPIC_BASE      "lockmaxxing/camera"
@@ -88,74 +105,75 @@
 #define CONFIG_MQTT_TOPIC_RESULT    CONFIG_MQTT_TOPIC_BASE "/result"
 #define CONFIG_MQTT_TOPIC_REQUEST   CONFIG_MQTT_TOPIC_BASE "/request"
 
-/* QoS escolhido: 1 (at-least-once). Cada chunk é pequeno; perder um
- * significa refazer a imagem inteira. QoS 1 garante entrega, e o servidor
- * detecta duplicatas pelo índice do chunk. */
+/* Chosen QoS: 1 (at-least-once). Each chunk is small; losing one means
+ * redoing the entire image. QoS 1 guarantees delivery, and the server
+ * detects duplicates via the chunk index. */
 #define CONFIG_MQTT_QOS             1
 
-/* Keep-alive do MQTT. 60s é o padrão do esp-mqtt e cobre NAT timeout. */
+/* MQTT keep-alive. 60 s is the esp-mqtt default and covers NAT timeout. */
 #define CONFIG_MQTT_KEEPALIVE_S     60
 
-/* Reconexão automática do esp-mqtt quando a conexão cai. */
+/* esp-mqtt automatic reconnect when the connection drops. */
 #define CONFIG_MQTT_RECONNECT_MS    5000
 
-/* Timeout para aguardar a resposta do servidor após o envio da imagem.
- * Se estourar, o ciclo volta para IDLE sem acionar atuadores. */
+/* Timeout for waiting for the server response after the image is sent.
+ * On expiry, the cycle returns to IDLE without triggering the actuators. */
 #define CONFIG_MQTT_RESULT_TIMEOUT_MS  30000
 
 /* =============================================================================
- * LED de status - WS2812 onboard (GPIO 48)
+ * Status LED - onboard WS2812 (GPIO 48)
  * =============================================================================
  *
- * Um único LED RGB endereçável na GPIO 48, controlado por RMT.
- * Ordem de cor do WS2812: GRB (não RGB).
+ * A single addressable RGB LED on GPIO 48, driven by RMT.
+ * WS2812 color order: GRB (not RGB).
  *
- * O brilho máximo é limitado por CONFIG_LOCKMAXXING_LED_BRIGHTNESS
- * (Kconfig) porque o LED onboard em brilho total é ofuscante e
- * desnecessário para status.
+ * The maximum brightness is limited by CONFIG_LOCKMAXXING_LED_BRIGHTNESS
+ * (Kconfig) because the onboard LED at full brightness is blinding and
+ * unnecessary for status.
  * ========================================================================== */
 
 #define CONFIG_LED_WS2812_GPIO      48
 #define CONFIG_LED_WS2812_COUNT     1
 
-/* Cores base (brilho 0-255, será multiplicado pelo fator global) */
+/* Base colors (brightness 0-255, multiplied by the global factor) */
 #define CONFIG_LED_COLOR_OFF        {0,   0,   0}
-#define CONFIG_LED_COLOR_GREEN      {0,   180, 0}    /* IDLE / APPLYING aprovado */
+#define CONFIG_LED_COLOR_GREEN      {0,   180, 0}    /* IDLE / APPLYING approved */
 #define CONFIG_LED_COLOR_BLUE       {0,   0,   180}  /* INIT / CAPTURING */
 #define CONFIG_LED_COLOR_YELLOW     {180, 180, 0}    /* SENDING */
 #define CONFIG_LED_COLOR_CYAN       {0,   180, 180}  /* WAITING */
-#define CONFIG_LED_COLOR_RED        {180, 0,   0}    /* ERROR / APPLYING reprovado */
-#define CONFIG_LED_COLOR_PURPLE     {120, 0,   180}  /* OTA ativo */
-#define CONFIG_LED_COLOR_WHITE      {180, 180, 180}  /* diagnóstico */
+#define CONFIG_LED_COLOR_RED        {180, 0,   0}    /* ERROR / APPLYING rejected */
+#define CONFIG_LED_COLOR_PURPLE     {120, 0,   180}  /* OTA active */
+#define CONFIG_LED_COLOR_WHITE      {180, 180, 180}  /* diagnostics */
 
 /* =============================================================================
- * 3. PINAGEM DOS ATUADORES
+ * 3. ACTUATOR PINOUT
  * =============================================================================
  *
- * Escolha baseada na ESP32-S3 CAM N16R8. Critérios:
- *   - Evitar GPIOs de strapping (0, 45, 46)
- *   - Evitar GPIOs de USB (19, 20)
- *   - Evitar GPIOs da PSRAM octal (33–37) e da câmera
- *   - Evitar GPIOs da flash (26–32)
+ * Chosen for the ESP32-S3 CAM N16R8. Criteria:
+ *   - Avoid strapping GPIOs (0, 45, 46)
+ *   - Avoid USB GPIOs (19, 20)
+ *   - Avoid octal PSRAM GPIOs (33-37) and camera GPIOs
+ *   - Avoid flash GPIOs (26-32)
  *
- * Pinos escolhidos: 1, 2, 3, 21 - todos livres na N16R8.
+ * Chosen pins: 1, 2, 3, 21 - all free on the N16R8.
  * ========================================================================== */
 
-/* Buzzer (ativo - liga/desliga simples) */
+/* Buzzer (active - simple on/off) */
 #define CONFIG_GPIO_BUZZER          3
 
-/* Servomotor (via LEDC - PWM em canal dedicado) */
+/* Servo motor (via LEDC - PWM on a dedicated channel) */
 #define CONFIG_GPIO_SERVO           21
 
-/* Nível lógico que ACENDE cada componente (placa pode inverter). */
+/* Logic level that TURNS ON each component (the board may invert). */
 #define CONFIG_LEVEL_BUZZER_ON      1
 
 /* =============================================================================
- * 4. PINAGEM DA CÂMERA OV5640 (ESP32-S3 CAM N16R8)
+ * 4. OV5640 CAMERA PINOUT (ESP32-S3 CAM N16R8)
  * =============================================================================
  *
- * A N16R8 usa o barramento DVP padrão CAMERA_MODEL_ESP32S3_EYE, compatível
- * com OV5640 e OV3660. A pinagem abaixo é a mesma para os dois sensores.
+ * The N16R8 uses the standard CAMERA_MODEL_ESP32S3_EYE DVP bus, compatible
+ * with the OV5640 and OV3660. The pinout below is the same for both
+ * sensors.
  * ========================================================================== */
 
 #define CONFIG_CAM_PIN_PWDN         -1
@@ -178,116 +196,121 @@
 #define CONFIG_CAM_PIN_PCLK         13
 
 /* =============================================================================
- * 5. PARÂMETROS DA CÂMERA (OV5640)
+ * 5. CAMERA PARAMETERS (OV5640)
  * =============================================================================
  *
- * OV5640 suporta até QSXGA (2560×1920), mas para
- * transmissão MQTT será mantido SVGA (800×600) como padrão.
- *
+ * The OV5640 supports up to QSXGA (2560x1920), but for MQTT transmission
+ * VGA (640x480) is used as the default.
  * ========================================================================== */
 
 #define CONFIG_CAM_XCLK_FREQ_HZ     10000000
-/* VGA (640x480) em vez de SVGA. Menos colunas = menos erro acumulado
- * por linha. Se a qualidade melhorar drasticamente, sabemos que o
- * problema inclui acúmulo de timing no barramento. Pode voltar a SVGA
- * depois de validar. */
+/* VGA (640x480) instead of SVGA. Fewer columns = less per-row accumulated
+ * error. If the image quality improves dramatically, we know the problem
+ * includes timing accumulation on the bus. Can go back to SVGA after
+ * validating. */
 #define CONFIG_CAM_FRAMESIZE        FRAMESIZE_VGA
 #define CONFIG_CAM_JPEG_QUALITY     12
-/* 1 framebuffer + WHEN_EMPTY: sensor só captura quando pedimos.
- * Reduz aquecimento significativamente. Latência de captura sobe
- * de ~0ms para ~200ms - irrelevante com ciclos de 30s. */
+/* 2 framebuffers + LATEST: the driver keeps the most recent frame ready.
+ * Latency of capture is lower (~0-50 ms), but memory use is higher and
+ * heating is slightly worse than WHEN_EMPTY. Revisit if heat becomes an
+ * issue with 30 s cycles. */
 #define CONFIG_CAM_FB_COUNT         2
 #define CONFIG_CAM_GRAB_MODE        CAMERA_GRAB_LATEST
 #define CONFIG_CAM_PIXEL_FORMAT     PIXFORMAT_JPEG
 
 /* =============================================================================
- * 6. PARÂMETROS DOS ATUADORES
+ * 6. ACTUATOR PARAMETERS
  * ========================================================================== */
 
 /* --- Servo (SG90) --- */
-/* SG90 aceita pulsos entre 500 µs (0°) e 2400 µs (180°), com período
- * de 20 ms (50 Hz). O LEDC do S3 gera isso com resolução de 13 bits
- * em frequência de 50 Hz.
+/* The SG90 accepts pulses between 500 us (0 deg) and 2400 us (180 deg),
+ * with a period of 20 ms (50 Hz). The S3 LEDC generates this with 13-bit
+ * resolution at 50 Hz.
  *
  *   duty = (pulse_us / period_us) * (2^13 - 1)
- *         = (pulse_us / 20000)   * 8191
+ *        = (pulse_us / 20000)    * 8191
  *
- * 500  µs → duty ~205
- * 1500 µs → duty ~614  (centro)
- * 2400 µs → duty ~983  (180°)
+ * 500  us -> duty ~205
+ * 1500 us -> duty ~614  (center)
+ * 2400 us -> duty ~983  (180 deg)
  */
 #define CONFIG_SERVO_FREQ_HZ        50
-#define CONFIG_SERVO_TIMER_RES      13          /* bits de resolução */
-#define CONFIG_SERVO_TIMER          1           /* NOVO */
-#define CONFIG_SERVO_CHANNEL        1           /* canal LEDC */
-#define CONFIG_SERVO_DUTY_MIN       205         /* 0°   */
-#define CONFIG_SERVO_DUTY_MAX       983         /* 180° */
-/* Estado de repouso e estado de aprovação - devem ser DIFERENTES
- * para que o movimento seja visível. */
-#define CONFIG_SERVO_DUTY_HOME       CONFIG_SERVO_DUTY_MIN     /* ~0°, repouso */
-#define CONFIG_SERVO_DUTY_APPROVED   CONFIG_SERVO_DUTY_MAX     /* ~180°, aprovado */
-#define CONFIG_SERVO_HOLD_MS        1500        /* tempo parado na posição */
-#define CONFIG_SERVO_RETURN_MS      800         /* tempo de retorno suave */
+#define CONFIG_SERVO_TIMER_RES      13          /* resolution in bits */
+#define CONFIG_SERVO_TIMER          1           /* LEDC timer */
+#define CONFIG_SERVO_CHANNEL        1           /* LEDC channel */
+#define CONFIG_SERVO_DUTY_MIN       205         /* 0 deg   */
+#define CONFIG_SERVO_DUTY_MAX       983         /* 180 deg */
+/* Rest position and approval position - they must be DIFFERENT so the
+ * motion is visible. */
+#define CONFIG_SERVO_DUTY_HOME       CONFIG_SERVO_DUTY_MIN     /* ~0 deg, rest  */
+#define CONFIG_SERVO_DUTY_APPROVED   CONFIG_SERVO_DUTY_MAX     /* ~180 deg, OK */
+#define CONFIG_SERVO_HOLD_MS        1500        /* time held at the position */
+#define CONFIG_SERVO_RETURN_MS      800         /* smooth return time */
 
 /* --- Buzzer --- */
-/* Buzzer ativo (tem oscilador interno): só precisa ligar/desligar o GPIO.
- * Se o seu for passivo, troque o módulo para gerar tom via LEDC. */
-#define CONFIG_BUZZER_DURATION_MS   3000        /* 3 s contínuos no "reprovado" */
+/* Active buzzer (has an internal oscillator): just needs to toggle the
+ * GPIO on/off. If yours is passive, change the module to generate the
+ * tone via LEDC. */
+#define CONFIG_BUZZER_DURATION_MS   3000        /* 3 s continuous on "rejected" */
 
 /* --- LEDs --- */
-#define CONFIG_LED_APPROVED_MS      2000        /* LED verde ligado após aprovado */
-#define CONFIG_LED_REJECTED_MS      3000        /* LED vermelho piscando */
+/* These constants are legacy from the era of dedicated GPIO LEDs. The
+ * visual feedback is now provided by the WS2812 (see led_status.h). Kept
+ * for documentation; not referenced by the current code. */
+#define CONFIG_LED_APPROVED_MS      2000        /* LED on after approval */
+#define CONFIG_LED_REJECTED_MS      3000        /* red LED blinking */
 
 /* =============================================================================
- * 7. PROTOCOLO DE FRAGMENTAÇÃO MQTT
+ * 7. MQTT FRAGMENTATION PROTOCOL
  * =============================================================================
  *
- * Formato de cada chunk publicado em CONFIG_MQTT_TOPIC_IMAGE:
+ * Format of each chunk published on CONFIG_MQTT_TOPIC_IMAGE:
  *
- *   [0..3]  image_id      uint32 big-endian   (identifica esta captura)
+ *   [0..3]  image_id      uint32 big-endian   (identifies this capture)
  *   [4..5]  chunk_index   uint16 big-endian   (0..total_chunks-1)
  *   [6..7]  total_chunks  uint16 big-endian
- *   [8..N]  payload       bytes do JPEG
+ *   [8..N]  payload       JPEG bytes
  *
- * Tamanho total da mensagem: 8 + CONFIG_MQTT_CHUNK_SIZE.
+ * Total message size: 8 + CONFIG_MQTT_CHUNK_SIZE.
  *
- * Escolha de 2048 bytes por chunk: cabe folgado no CONFIG_MQTT_BUFFER_SIZE
- * (4096) definido em sdkconfig.defaults, com espaço para tópico e overhead.
+ * Why 2048 bytes per chunk: fits comfortably in CONFIG_MQTT_BUFFER_SIZE
+ * (4096) defined in sdkconfig.defaults, with room for the topic and
+ * overhead.
  * ========================================================================== */
 
 #define CONFIG_MQTT_CHUNK_SIZE          2048
 #define CONFIG_MQTT_CHUNK_HEADER_SIZE   8
 
-/* ID da imagem é gerado a partir de esp_timer_get_time() truncado. */
+/* Image ID is generated from esp_timer_get_time() (truncated). */
 #define CONFIG_IMAGE_MAX_SIZE           (200 * 1024)    /* 200 KB hard limit */
 
 /* =============================================================================
- * 8. TIMEOUTS E PARÂMETROS DE REDE
+ * 8. TIMEOUTS AND NETWORK PARAMETERS
  * ========================================================================== */
 
 #define CONFIG_WIFI_CONNECT_TIMEOUT_MS  20000
 #define CONFIG_MQTT_CONNECT_TIMEOUT_MS  15000
 #define CONFIG_CAMERA_CAPTURE_TIMEOUT_MS 5000
 
-/* Intervalo entre capturas automáticas quando em IDLE. Se você quiser
- * disparar manualmente (botão, MQTT), mude para 0 e implemente o trigger. */
+/* Interval between automatic captures while in IDLE. If you want to
+ * trigger manually (button, MQTT), set it to 0 and implement the trigger. */
 #ifndef CONFIG_LOCKMAXXING_CAPTURE_INTERVAL_MS
 #define CONFIG_LOCKMAXXING_CAPTURE_INTERVAL_MS 30000
 #endif
 
 /* =============================================================================
- * 9. STACKS E PRIORIDADES DAS TASKS
+ * 9. TASK STACKS AND PRIORITIES
  * =============================================================================
  *
- * Ordem de prioridade (maior = mais urgente):
- *   5: wifi_mqtt_task    - manter a rede viva sempre
- *   4: camera_task       - captura é latência-sensível
- *   3: comm_task         - envio/recepção MQTT
- *   2: actuator_task     - controle dos periféricos
- *   1: idle do FreeRTOS  - reservada pelo sistema
+ * Priority order (higher = more urgent):
+ *   5: wifi_mqtt_task    - keep the network alive at all times
+ *   4: camera_task       - capture is latency-sensitive
+ *   3: comm_task         - MQTT send/receive
+ *   2: actuator_task     - peripheral control
+ *   1: FreeRTOS idle     - reserved by the system
  *
- * Stacks em bytes. 4 KB para camera_task porque o driver esp_camera usa
- * bastante stack (configuração de sensor, JPEG encode).
+ * Stacks in bytes. 6 KB for camera_task because the esp_camera driver
+ * uses a lot of stack (sensor configuration, JPEG encode).
  * ========================================================================== */
 
 #define CONFIG_TASK_WIFI_MQTT_PRIO      5
@@ -302,18 +325,19 @@
 #define CONFIG_TASK_ACTUATOR_PRIO       2
 #define CONFIG_TASK_ACTUATOR_STACK      3072
 
-/* Núcleos (S3 é dual-core). Distribuímos para não competir por cache:
- * rede no Core 0 (junto com a pilha TCP/IP), periféricos no Core 1. */
+/* Cores (the S3 is dual-core). We distribute so they do not compete for
+ * cache: network on Core 0 (together with the TCP/IP stack), peripherals
+ * on Core 1. */
 #define CONFIG_TASK_WIFI_MQTT_CORE      0
 #define CONFIG_TASK_COMM_CORE           0
 #define CONFIG_TASK_CAMERA_CORE         1
 #define CONFIG_TASK_ACTUATOR_CORE       1
 
 /* =============================================================================
- * 10. CONSTANTES DE DIAGNÓSTICO
+ * 10. DIAGNOSTIC CONSTANTS
  * ========================================================================== */
 
-/* Tags de log por módulo. Centralizadas aqui para facilitar filtro no monitor. */
+/* Log tags per module. Centralized here for easy filtering in the monitor. */
 #define CONFIG_LOG_TAG_MAIN             "APP"
 #define CONFIG_LOG_TAG_CAMERA           "CAMERA"
 #define CONFIG_LOG_TAG_WIFI             "WIFI"

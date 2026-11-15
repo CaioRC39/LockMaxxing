@@ -286,4 +286,36 @@ menu "LockMaxxing Configuration"
             tools/gen_mqtt_certs.sh during the build. Do NOT paste PEM
             here.
 
+    config LOCKMAXXING_CRITICAL_FAILURE_POLICY
+        int "Critical failure policy (0=reboot, 1=recovery, 2=halt)"
+        default 1
+        range 0 2
+        help
+            What to do when a critical hardware self-test fails (camera
+            or actuators) on a non-OTA boot.
+
+            0 = Reboot loop: reboot every 15 s. Simplest; no remote
+                recovery; requires physical intervention (BOOT button
+                or USB reflash) to exit the loop.
+
+            1 = Recovery mode (default): keep Wi-Fi up, start the local
+                HTTPS OTA server, and stay idle forever. Allows remote
+                recovery via POST /update, or local recovery via the
+                BOOT button. Recommended for devices deployed in the
+                field, since a firmware update can often fix the cause
+                remotely.
+
+            2 = Halt: solid red LED, buzzer beep every 5 s. No Wi-Fi
+                service, no OTA server, no tasks. Forces physical
+                intervention. Recommended for benchtop testing when a
+                device with broken hardware should not accept OTAs.
+
+            In all three policies, holding the BOOT button for
+            CONFIG_LOCKMAXXING_FACTORY_RESET_HOLD_MS still triggers a
+            factory reset.
+
+            Recovery mode (1) falls back to reboot loop (0) if the
+            local HTTPS OTA server or Wi-Fi fails to come up, keeping
+            the BOOT-button escape available.
+
 endmenu

@@ -18,7 +18,8 @@
  *   9. Boot confirmation (cancels rollback if critical OK)
  *  10. FreeRTOS task start
  *  11. Local HTTPS OTA server (optional)
- *  12. app_main returns - tasks take over
+ *  12. Recovery mode: idle loop
+ *  13. app_main returns - tasks take over
  *
  * Compatible with ESP-IDF 6.1.0 / target esp32s3.
  * ========================================================================== */
@@ -159,14 +160,59 @@ static void force_reboot(const char *reason, uint32_t delay_ms)
 }
 
 /* -----------------------------------------------------------------------------
+ * Halt mode - used when CONFIG_LOCKMAXXING_CRITICAL_FAILURE_POLICY == 2
+ * -------------------------------------------------------------------------- */
+
+/*
+ * Does not return. Shows a solid red LED and beeps the buzzer every 5 s
+ * until the user takes action (factory reset via BOOT button, or reflash
+ * via USB).
+ *
+ * The factory reset button task (started earlier in app_main by
+ * factory_reset_button_init) continues to poll GPIO0, so holding BOOT for
+ * the configured duration still triggers app_config_erase() + reboot.
+ *
+ * The 5 s loop period stays under CONFIG_ESP_TASK_WDT_TIMEOUT_S (10 s),
+ * so the Task WDT does not fire.
+ */
+static void enter_halt_mode(void) __attribute__((noreturn));
+
+static void enter_halt_mode(void)
+{
+    ESP_LOGE(TAG, "===============================================");
+    ESP_LOGE(TAG, " HALT MODE - critical hardware failure");
+    ESP_LOGE(TAG, "===============================================");
+    ESP_LOGE(TAG, " Solid red LED, beep every 5 s.");
+    ESP_LOGE(TAG, " HOLD THE BOOT BUTTON for %d s to factory reset.",
+             CONFIG_LOCKMAXXING_FACTORY_RESET_HOLD_MS / 1000);
+    ESP_LOGE(TAG, " Or reflash via USB.");
+
+    /* Force the LED to solid red (overrides the state-machine pattern) */
+    led_status_set_raw(200, 0, 0);
+
+    while(1)
+    {
+        /* Beep 100 ms */
+        actuators_set_buzzer(true);
+        vTaskDelay(pdMS_TO_TICKS(100));
+        actuators_set_buzzer(false);
+
+        /* 4.9 s silent - total cycle 5 s */
+        vTaskDelay(pdMS_TO_TICKS(4900));
+    }
+}
+
+/* -----------------------------------------------------------------------------
  * app_main
  * -------------------------------------------------------------------------- */
 
 void app_main(void)
 {
     esp_err_t err;
-    bool critical_ok = true;
-    bool network_ok  = false;
+    bool critical_ok            = true;
+    bool wifi_ok                = false;
+    bool network_ok             = false;
+    bool skip_tasks_for_recovery = false;
 
     ESP_LOGI(TAG, "===============================================");
     ESP_LOGI(TAG, " ESP32-CAM MQTT + OTA + Secure - boot V3");
@@ -383,6 +429,7 @@ void app_main(void)
         }
         else
         {
+            wifi_ok    = true;
             network_ok = true;
             ESP_LOGI(TAG, "Wi-Fi connected");
         }
@@ -475,24 +522,40 @@ void app_main(void)
         }
         else
         {
-            ESP_LOGE(TAG, "Critical self-test failed (boot is not OTA)");
+            ESP_LOGE(TAG, "Critical self-test failed on non-OTA boot");
+
+#if CONFIG_LOCKMAXXING_CRITICAL_FAILURE_POLICY == 0
+            /* -- Policy 0: reboot loop -- */
+            ESP_LOGE(TAG, "Policy REBOOT: rebooting in 15 s");
             ESP_LOGE(TAG, "HOLD THE BOOT BUTTON for 5+ s within the next "
-                          "15 s to trigger factory reset (erases NVS, "
-                          "reboots to provisioning portal).");
-            /* 15 s window gives the factory reset button task (started
-             * earlier in app_main) time to: finish its 5 s boot delay,
-             * begin polling, and detect a 5 s hold.
-             *
-             * Worst-case fast-fail timeline:
-             *   t=0    app_main reaches this branch
-             *   t=5    button task wakes, starts polling
-             *   t=10   user held the button for 5 s -> task triggers
-             *          app_config_erase() and esp_restart()
-             *   t=15   fallback reboot (if no hold was detected)
-             *
-             * If nothing is done, the reboot loop continues at 15 s
-             * intervals. */
-            force_reboot("self-test failed", 15000);
+                          "15 s to trigger factory reset.");
+            force_reboot("self-test failed (policy=REBOOT)", 15000);
+            /* does not return */
+
+#elif CONFIG_LOCKMAXXING_CRITICAL_FAILURE_POLICY == 1
+            /* -- Policy 1: recovery mode -- */
+            ESP_LOGE(TAG, "Policy RECOVERY: entering recovery mode");
+            ESP_LOGE(TAG, "OTA HTTPS server will start on port %d",
+                     OTA_DEFAULT_LOCAL_PORT);
+            ESP_LOGE(TAG, "Push new firmware via POST /update, or hold "
+                          "BOOT for %d s to factory reset.",
+                     CONFIG_LOCKMAXXING_FACTORY_RESET_HOLD_MS / 1000);
+
+            /* Solid red LED - clear "broken" indicator visible even
+             * before anyone connects via OTA. */
+            led_status_set_raw(200, 0, 0);
+
+            skip_tasks_for_recovery = true;
+
+#elif CONFIG_LOCKMAXXING_CRITICAL_FAILURE_POLICY == 2
+            /* -- Policy 2: halt -- */
+            ESP_LOGE(TAG, "Policy HALT: entering permanent halt");
+            enter_halt_mode();
+            /* does not return */
+
+#else
+#error "CONFIG_LOCKMAXXING_CRITICAL_FAILURE_POLICY must be 0, 1, or 2"
+#endif
         }
     }
 
@@ -500,22 +563,26 @@ void app_main(void)
      * 10) Task start
      * ---------------------------------------------------------------------- */
 
-    err = tasks_start_all();
-
-    if(err != ESP_OK)
+    if(!skip_tasks_for_recovery)
     {
-        ESP_LOGE(TAG, "Failed to start tasks: %s", esp_err_to_name(err));
-        force_reboot("tasks_start_all failed", 3000);
+        err = tasks_start_all();
+        if(err != ESP_OK)
+        {
+            ESP_LOGE(TAG, "Failed to start tasks: %s", esp_err_to_name(err));
+            force_reboot("tasks_start_all failed", 3000);
+        }
+        ESP_LOGI(TAG, "Tasks started - app_main returning");
     }
-
-    ESP_LOGI(TAG, "Tasks started - app_main returning");
+    else
+    {
+        ESP_LOGI(TAG, "Recovery mode: skipping task start");
+    }
 
     /* -------------------------------------------------------------------------
      * 11) Local HTTPS OTA server (optional, non-critical)
      * ---------------------------------------------------------------------- */
 
     err = ota_local_server_start(OTA_DEFAULT_LOCAL_PORT);
-
     if(err == ESP_OK)
     {
         ESP_LOGI(TAG, "Local HTTPS OTA server active (port %u)",
@@ -526,10 +593,51 @@ void app_main(void)
         ESP_LOGW(TAG, "Local HTTPS server did not start: %s "
                       "(remote OTA still available)",
                  esp_err_to_name(err));
+
+        if(skip_tasks_for_recovery)
+        {
+            /* Recovery without an OTA server is useless - fall back to
+             * reboot loop so the BOOT button escape remains available. */
+            ESP_LOGE(TAG, "Recovery mode REQUIRES the OTA server. "
+                          "Falling back to reboot loop.");
+            force_reboot("recovery: OTA server failed", 15000);
+        }
+    }
+
+    /* Recovery mode also requires Wi-Fi - without it the OTA server is
+     * unreachable even if it started successfully. */
+    if(skip_tasks_for_recovery && !wifi_ok)
+    {
+        ESP_LOGE(TAG, "Recovery mode REQUIRES Wi-Fi connectivity. "
+                      "Falling back to reboot loop.");
+        force_reboot("recovery: Wi-Fi failed", 15000);
     }
 
     /* -------------------------------------------------------------------------
-     * 12) End
+     * 12) Recovery mode: idle loop
+     * ---------------------------------------------------------------------- */
+
+    if(skip_tasks_for_recovery)
+    {
+        ESP_LOGE(TAG, "===============================================");
+        ESP_LOGE(TAG, " RECOVERY MODE ACTIVE");
+        ESP_LOGE(TAG, " Critical hardware failed. Push new firmware via");
+        ESP_LOGE(TAG, " POST /update, or hold BOOT for %d s to factory",
+                 CONFIG_LOCKMAXXING_FACTORY_RESET_HOLD_MS / 1000);
+        ESP_LOGE(TAG, " reset. Staying idle until one of these happens.");
+        ESP_LOGE(TAG, "===============================================");
+
+        while(1)
+        {
+            /* 5 s stays under CONFIG_ESP_TASK_WDT_TIMEOUT_S (10 s) */
+            vTaskDelay(pdMS_TO_TICKS(5000));
+            ESP_LOGW(TAG, "Recovery mode: hardware failed, waiting for "
+                          "OTA or factory reset");
+        }
+    }
+
+    /* -------------------------------------------------------------------------
+     * 13) End (happy path only)
      * -------------------------------------------------------------------------
      * No loop here. The tasks take over. The FreeRTOS task running app_main
      * deletes itself after returning.

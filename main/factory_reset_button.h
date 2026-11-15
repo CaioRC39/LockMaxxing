@@ -22,10 +22,13 @@
 #include "esp_err.h"
 
 /**
- * @brief Starts the task that monitors the factory-reset button.
+ * @brief Configures the BOOT GPIO and starts the monitoring task.
+ *
+ * Configures GPIO0 as an input with pull-up, then creates the polling
+ * task.
  *
  * The task:
- *   1. Waits FACTORY_RESET_BOOT_DELAY_MS (5 s) after boot
+ *   1. Waits FACTORY_RESET_BOOT_DELAY_MS (5 s) after this call
  *      (ensures the strapping pin has been released)
  *   2. Polls GPIO0 every FACTORY_RESET_POLL_MS (50 ms)
  *   3. If pressed, logs progress at 25/50/75%
@@ -33,14 +36,14 @@
  *
  * If the user releases before the hold time, the counter resets (no effect).
  *
- * Note: this function only creates the task. GPIO configuration happens
- * inside the task; if that configuration fails, the task logs the error and
- * terminates, but this function still returns ESP_OK because the task was
- * created successfully. There is no way to signal the GPIO failure back to
- * the caller synchronously (a diagnostic API would be needed).
+ * The GPIO is configured synchronously in this function (before the task
+ * is created) so that any hardware failure is reported to the caller
+ * immediately. Previously the GPIO was configured inside the task, so a
+ * failure would only be logged and the caller would see ESP_OK.
  *
- * @return ESP_OK if the task was created.
- *         ESP_ERR_NO_MEM if there is no memory for the task.
+ * @return ESP_OK if the GPIO was configured and the task was created.
+ *         The esp_err_t from gpio_config() if the GPIO setup failed.
+ *         ESP_ERR_NO_MEM if the task could not be created.
  */
 esp_err_t factory_reset_button_init(void);
 

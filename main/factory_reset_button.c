@@ -53,23 +53,10 @@ static void factory_reset_button_task(void *arg)
 {
     (void)arg;
 
-    /* --- 1) Configure the GPIO as input with pull-up --- */
-    gpio_config_t io = {
-        .pin_bit_mask = 1ULL << FACTORY_RESET_BUTTON_GPIO,
-        .mode         = GPIO_MODE_INPUT,
-        .pull_up_en   = GPIO_PULLUP_ENABLE,   /* button pulls to ground when pressed */
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type    = GPIO_INTR_DISABLE,
-    };
+    /* The GPIO was already configured in factory_reset_button_init(). */
 
-    esp_err_t err = gpio_config(&io);
-
-    if(err != ESP_OK)
-    {
-        ESP_LOGE(TAG, "gpio_config failed: %s", esp_err_to_name(err));
-        vTaskDelete(NULL);
-        return;
-    }
+    /* --- Wait for the system to stabilize --- */
+    /* ... */
 
     /* --- 2) Wait for the system to stabilize ---
      * During boot, GPIO0 is a strapping pin. If the user held it at power-on,
@@ -197,10 +184,31 @@ static void factory_reset_button_task(void *arg)
 
 esp_err_t factory_reset_button_init(void)
 {
+    /* 1) Configure the GPIO first, so any failure is reported to the
+     *    caller (previously the failure was logged inside the task and
+     *    the task died silently, while _init() had already returned
+     *    ESP_OK). */
+    gpio_config_t io = {
+        .pin_bit_mask = 1ULL << FACTORY_RESET_BUTTON_GPIO,
+        .mode         = GPIO_MODE_INPUT,
+        .pull_up_en   = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type    = GPIO_INTR_DISABLE,
+    };
+
+    esp_err_t err = gpio_config(&io);
+
+    if(err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "gpio_config failed: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    /* 2) Create the monitoring task. */
     BaseType_t ok = xTaskCreate(
         factory_reset_button_task,
         "btn_reset",
-        FACTORY_RESET_TASK_STACK / sizeof(StackType_t),
+        FACTORY_RESET_TASK_STACK,
         NULL,
         FACTORY_RESET_TASK_PRIO,
         NULL);

@@ -252,6 +252,21 @@ void app_main(void)
     log_boot_info();
 
     /* -------------------------------------------------------------------------
+     * Factory reset button - early, so it is available even if the
+     * self-tests below fail and we enter a reboot loop.
+     * ---------------------------------------------------------------------- */
+
+    err = factory_reset_button_init();
+
+    if(err != ESP_OK)
+    {
+        /* Not critical for normal operation, but the user loses the only
+         * recovery mechanism if the camera later fails to init. */
+        ESP_LOGE(TAG, "Factory reset button NOT available: %s",
+                 esp_err_to_name(err));
+    }
+
+    /* -------------------------------------------------------------------------
      * 4) Actuators + quick self-test
      * ---------------------------------------------------------------------- */
 
@@ -425,7 +440,23 @@ void app_main(void)
         else
         {
             ESP_LOGE(TAG, "Critical self-test failed (boot is not OTA)");
-            force_reboot("self-test failed", 5000);
+            ESP_LOGE(TAG, "HOLD THE BOOT BUTTON for 5+ s within the next "
+                          "15 s to trigger factory reset (erases NVS, "
+                          "reboots to provisioning portal).");
+            /* 15 s window gives the factory reset button task (started
+             * earlier in app_main) time to: finish its 5 s boot delay,
+             * begin polling, and detect a 5 s hold.
+             *
+             * Worst-case fast-fail timeline:
+             *   t=0    app_main reaches this branch
+             *   t=5    button task wakes, starts polling
+             *   t=10   user held the button for 5 s -> task triggers
+             *          app_config_erase() and esp_restart()
+             *   t=15   fallback reboot (if no hold was detected)
+             *
+             * If nothing is done, the reboot loop continues at 15 s
+             * intervals. */
+            force_reboot("self-test failed", 15000);
         }
     }
 
@@ -442,15 +473,6 @@ void app_main(void)
     }
 
     ESP_LOGI(TAG, "Tasks started - app_main returning");
-
-    /* Start the factory reset button */
-    err = factory_reset_button_init();
-
-    if(err != ESP_OK)
-    {
-        ESP_LOGW(TAG, "Reset button not started: %s", esp_err_to_name(err));
-    }
-    /* Not critical - the rest of the system works without it. */
 
     /* -------------------------------------------------------------------------
      * 10) Local HTTPS OTA server (optional, non-critical)

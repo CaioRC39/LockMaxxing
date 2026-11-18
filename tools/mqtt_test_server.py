@@ -3,47 +3,50 @@
 # tools/mqtt_test_server.py — Servidor MQTT de teste (análise simulada)
 # =============================================================================
 #
-# Faz o papel do "sistema de análise" do projeto LockMaxxing:
-#   - Assina os tópicos REQUEST (metadados) e IMAGE (chunks binários)
-#   - Reconstitui o JPEG a partir dos chunks
-#   - Salva em disco para inspeção
-#   - Publica {"id":N,"resultado":"aprovado"|"reprovado"} no tópico RESULT
+# Faz o papel do "sistema de análise":
+#   - Assina REQUEST (metadados) e IMAGE (chunks binários)
+#   - Reconstrói JPEGs dos chunks
+#   - Salva em disco
+#   - Em single-shot: decide e publica {"id": N, "resultado": "..."}
+#   - Em burst: agrupa por burst_id, decide uma vez por burst quando todas
+#     as N imagens (N = --burst-count) forem recebidas e validadas, e
+#     publica {"burst_id": N, "resultado": "..."}
 #
 # Pré-requisitos:
 #   pip install paho-mqtt
-#   Broker MQTT local (Mosquitto): veja README para instalação
 #
-# Uso básico:
-#   python tools/mqtt_test_server.py --broker localhost
+# Uso:
+#   python tools/mqtt_test_server.py \
+#     --broker localhost --port 8883 \
+#     --ca-cert tools/certs/ca.crt \
+#     --client-cert tools/certs/client.crt \
+#     --client-key tools/certs/client.key \
+#     --hmac-secret <64-hex> \
+#     --burst-count 3
 #
-# Modos de decisão (--mode):
-#   always-approve  (default) Sempre aprova
-#   always-reject            Sempre rejeita
-#   alternate                Aprova IDs pares, rejeita ímpares
-#   random                   Sorteia
-#
-# Protocolo de chunk (definido em main/config.h):
-#   [0..3]  image_id     uint32 big-endian
-#   [4..5]  chunk_index  uint16 big-endian
-#   [6..7]  total_chunks uint16 big-endian
+# Protocolo do chunk (definido em main/config.h):
+#   [0..3]  image_id     uint32 BE
+#   [4..5]  chunk_index  uint16 BE
+#   [6..7]  total_chunks uint16 BE
 #   [8..N]  payload      bytes do JPEG
 #
 # Compatível com paho-mqtt 1.x e 2.x.
 # =============================================================================
 
 import argparse
+import hashlib
+import hmac as hmac_lib
 import json
 import os
-import random
 import signal
+import ssl
 import struct
 import sys
 import threading
 import time
-import hmac as hmac_lib
-import hashlib
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Optional
 
 try:
     import paho.mqtt.client as mqtt
@@ -54,7 +57,7 @@ except ImportError:
 
 
 # =============================================================================
-# Constantes do protocolo — devem espelhar main/config.h
+# Constantes
 # =============================================================================
 
 CHUNK_HEADER_SIZE = 8
@@ -64,7 +67,7 @@ MAX_CHUNKS        = 1000
 
 
 # =============================================================================
-# Estado de uma imagem em recebimento
+# Estado por imagem
 # =============================================================================
 
 @dataclass
@@ -73,6 +76,8 @@ class PendingImage:
     total_chunks: int
     total_size:   int
     received_at:  float
+    burst_id:     Optional[int] = None
+    position:     Optional[int] = None
     chunks:       dict = field(default_factory=dict)
 
     def add_chunk(self, idx: int, data: bytes) -> None:
@@ -92,7 +97,6 @@ class PendingImage:
 # =============================================================================
 
 def _make_mqtt_client(client_id: str) -> "mqtt.Client":
-    """Cria um Client que funciona tanto em paho-mqtt 1.x quanto 2.x."""
     try:
         from paho.mqtt.client import CallbackAPIVersion
         return mqtt.Client(
@@ -105,29 +109,51 @@ def _make_mqtt_client(client_id: str) -> "mqtt.Client":
 
 
 # =============================================================================
-# Servidor
+# Analisador
 # =============================================================================
 
 class ImageAnalyzer:
 
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
-        self.pending_images: "dict[int, PendingImage]" = {}
-        self.lock    = threading.Lock()
+        self.lock = threading.Lock()
         self.running = True
 
+        # --- Estado principal ---
+        # pending_images[image_id] = PendingImage (recebendo chunks)
+        # pending_bursts[burst_id] = { position: PendingImage_finalizada }
+        #   (a imagem sai de pending_images quando finaliza,
+        #    mas o registro fica em pending_bursts até o burst completar)
+        self.pending_images: "dict[int, PendingImage]" = {}
+        self.pending_bursts: "dict[int, dict[int, PendingImage]]" = {}
+        self.burst_started_at: "dict[int, float]" = {}
+
+        # HMAC esperado por image_id
+        self.expected_hmac: "dict[int, str]" = {}
+
+        # Estatísticas
         self.stats = {
-            "requests":        0,
-            "images_complete": 0,
-            "images_timeout":  0,
-            "images_duplicate":0,
-            "chunks_total":    0,
-            "bytes_received":  0,
-            "approved":        0,
-            "rejected":        0,
-            "hmac_rejected":   0,
+            "requests":           0,
+            "images_complete":    0,
+            "images_timeout":     0,
+            "images_duplicate":   0,
+            "chunks_total":       0,
+            "bytes_received":     0,
+            "approved":           0,
+            "rejected":           0,
+            "hmac_rejected":      0,
+            "bursts_completed":   0,
+            "bursts_failed":      0,
+            "bursts_timeout":     0,
         }
 
+        # HMAC secret
+        self.hmac_secret = (bytes.fromhex(args.hmac_secret)
+                            if args.hmac_secret else None)
+        if self.hmac_secret:
+            print(f"[INIT] HMAC ativo (chave de {len(self.hmac_secret)} bytes)")
+
+        # Cliente MQTT
         self.client = _make_mqtt_client(client_id="mqtt-test-server")
         if args.username:
             self.client.username_pw_set(args.username, args.password or "")
@@ -135,33 +161,24 @@ class ImageAnalyzer:
         self.client.on_disconnect = self.on_disconnect
         self.client.on_message    = self.on_message
 
-        # ── TLS / mTLS ────────────────────────────────────────────────────
-        if self.args.ca_cert:
+        # TLS / mTLS
+        if args.ca_cert:
             try:
                 self.client.tls_set(
-                    ca_certs=self.args.ca_cert,
-                    certfile=self.args.client_cert or None,
-                    keyfile=self.args.client_key or None,
+                    ca_certs=args.ca_cert,
+                    certfile=args.client_cert or None,
+                    keyfile=args.client_key or None,
                 )
-                if self.args.insecure:
+                if args.insecure:
                     self.client.tls_insecure_set(True)
                     print("[TLS] ATENÇÃO: verificação de hostname desabilitada")
                 else:
-                    print(f"[TLS] CA: {self.args.ca_cert}")
-                    if self.args.client_cert:
-                        print(f"[TLS] Cliente cert: {self.args.client_cert}")
+                    print(f"[TLS] CA: {args.ca_cert}")
+                    if args.client_cert:
+                        print(f"[TLS] Cliente cert: {args.client_cert}")
             except Exception as exc:
                 print(f"[TLS] Erro ao configurar: {exc}", file=sys.stderr)
                 raise
-        # ─────────────────────────────────────────────────────────────────
-
-        self.hmac_secret = (bytes.fromhex(args.hmac_secret)
-                            if args.hmac_secret else None)
-        if self.hmac_secret:
-            print(f"[INIT] HMAC ativo (chave de {len(self.hmac_secret)} bytes)")
-
-        # Guarda o HMAC esperado por image_id (chega no /request)
-        self.expected_hmac: "dict[int, str]" = {}
 
         os.makedirs(args.output_dir, exist_ok=True)
 
@@ -176,6 +193,8 @@ class ImageAnalyzer:
             client.subscribe(self.args.topic_image,   qos=1)
             print(f"[MQTT] Assinado: {self.args.topic_request}")
             print(f"[MQTT] Assinado: {self.args.topic_image}")
+            print(f"[INIT] Modo burst: esperando {self.args.burst_count} "
+                  f"fotos por burst_id")
         else:
             print(f"[MQTT] Falha na conexão, rc={rc}")
 
@@ -189,11 +208,11 @@ class ImageAnalyzer:
                 self.handle_request(msg.payload)
             elif msg.topic == self.args.topic_image:
                 self.handle_chunk(msg.payload)
-        except Exception as exc:  # noqa: BLE001 — não deixar exceção matar o loop
+        except Exception as exc:
             print(f"[ERRO] on_message: {exc}")
 
     # -------------------------------------------------------------------------
-    # Handlers
+    # Recepção
     # -------------------------------------------------------------------------
 
     def handle_request(self, payload: bytes) -> None:
@@ -207,7 +226,10 @@ class ImageAnalyzer:
         total_size   = data.get("size", 0)
         total_chunks = data.get("chunks", 0)
         hmac_hex     = data.get("hmac", None)
+        burst_id     = data.get("burst_id", None)
+        position     = data.get("position", None)
 
+        # Validações básicas
         if not isinstance(image_id, int) or image_id <= 0:
             print(f"[REQUEST] id inválido: {image_id!r}")
             return
@@ -219,17 +241,31 @@ class ImageAnalyzer:
            or total_chunks > MAX_CHUNKS:
             print(f"[REQUEST] chunks inválido: {total_chunks!r}")
             return
-        # ── Validação HMAC ──
+
+        # Validação de burst (opcional)
+        if burst_id is not None and (not isinstance(burst_id, int) or burst_id <= 0):
+            print(f"[REQUEST] burst_id inválido: {burst_id!r}")
+            return
+        if position is not None:
+            if not isinstance(position, int) or position < 0:
+                print(f"[REQUEST] position inválido: {position!r}")
+                return
+            if burst_id is None:
+                print(f"[REQUEST] position sem burst_id — ignorando position")
+                position = None
+            elif position >= self.args.burst_count:
+                print(f"[REQUEST] position={position} >= burst_count="
+                      f"{self.args.burst_count} — rejeitando request")
+                return
+
+        # HMAC (obrigatório se servidor tem segredo)
         if self.hmac_secret is not None:
             if not isinstance(hmac_hex, str) or len(hmac_hex) != 64:
                 print(f"[REQUEST] id={image_id}: HMAC ausente ou malformado "
                       f"(servidor exige assinatura) — rejeitando")
+                self.stats["hmac_rejected"] += 1
                 return
             self.expected_hmac[image_id] = hmac_hex.lower()
-            print(f"[REQUEST] id={image_id}: HMAC recebido (será validado na finalização)")
-        else:
-            if hmac_hex:
-                print(f"[REQUEST] id={image_id}: HMAC presente mas servidor sem segredo — ignorando")
 
         with self.lock:
             if image_id in self.pending_images:
@@ -241,11 +277,18 @@ class ImageAnalyzer:
                 total_chunks=total_chunks,
                 total_size=total_size,
                 received_at=time.time(),
+                burst_id=burst_id,
+                position=position,
             )
             self.stats["requests"] += 1
 
-        print(f"[REQUEST] id={image_id}, size={total_size}B, "
-              f"chunks={total_chunks}")
+        if burst_id is not None:
+            print(f"[REQUEST] id={image_id} (burst_id={burst_id}, "
+                  f"position={position}), size={total_size}B, "
+                  f"chunks={total_chunks}")
+        else:
+            print(f"[REQUEST] id={image_id}, size={total_size}B, "
+                  f"chunks={total_chunks}")
 
     def handle_chunk(self, payload: bytes) -> None:
         if len(payload) < CHUNK_HEADER_SIZE:
@@ -257,11 +300,11 @@ class ImageAnalyzer:
         total_chunks = struct.unpack(">H", payload[6:8])[0]
         data         = payload[CHUNK_HEADER_SIZE:]
 
+        img_to_finalize: "Optional[PendingImage]" = None
+
         with self.lock:
             img = self.pending_images.get(image_id)
             if img is None:
-                # Chega ocasionalmente porque o broker pode reordenar
-                # mensagens entre tópicos diferentes (request vs image).
                 print(f"[CHUNK] id={image_id} sem request prévio — descarta")
                 return
 
@@ -280,13 +323,17 @@ class ImageAnalyzer:
             self.stats["bytes_received"] += len(data)
 
             if img.is_complete():
-                # Remove do dicionário ANTES de finalizar, para evitar
-                # reentrância se um chunk duplicado chegar durante o save.
                 del self.pending_images[image_id]
-                self.finalize_image(img)
+                img_to_finalize = img
+
+        # Fora do lock: finalize_image e complete_burst adquirem o lock
+        # internamente. Chamá-las dentro do `with` causaria deadlock
+        # (threading.Lock não é reentrante).
+        if img_to_finalize is not None:
+            self.finalize_image(img_to_finalize)
 
     # -------------------------------------------------------------------------
-    # Finalização de uma imagem
+    # Finalização de imagem
     # -------------------------------------------------------------------------
 
     def finalize_image(self, img: PendingImage) -> None:
@@ -296,15 +343,24 @@ class ImageAnalyzer:
             print(f"[FINALIZE] id={img.image_id}: erro na reconstrução: {exc}")
             return
 
-        # ── Verificação HMAC ──
+        self.stats["images_complete"] += 1
+
+        if len(data) != img.total_size:
+            print(f"[FINALIZE] id={img.image_id}: tamanho divergente "
+                  f"(esperado {img.total_size}B, obtido {len(data)}B)")
+
+        if not (data[:2] == b"\xff\xd8" and data[-2:] == b"\xff\xd9"):
+            print(f"[FINALIZE] id={img.image_id}: header/footer JPEG inválido")
+
+        # HMAC verification
         if self.hmac_secret is not None:
             expected = self.expected_hmac.pop(img.image_id, None)
             if expected is None:
-                print(f"[FINALIZE] id={img.image_id}: sem HMAC esperado — rejeitando")
-                self.stats["hmac_rejected"] = self.stats.get("hmac_rejected", 0) + 1
+                print(f"[FINALIZE] id={img.image_id}: sem HMAC esperado "
+                      f"— rejeitando")
+                self.stats["hmac_rejected"] += 1
                 return
 
-            # Reconstrói o que o ESP32 assinou: metadata + imagem
             metadata = struct.pack(">IIH", img.image_id,
                                    img.total_size, img.total_chunks)
             computed = hmac_lib.new(self.hmac_secret,
@@ -312,26 +368,21 @@ class ImageAnalyzer:
                                     hashlib.sha256).hexdigest()
 
             if not hmac_lib.compare_digest(computed, expected):
-                print(f"[FINALIZE] id={img.image_id}: HMAC INVÁLIDO — rejeitando")
-                print(f"  esperado: {expected}")
+                print(f"[FINALIZE] id={img.image_id}: HMAC INVÁLIDO "
+                      f"— rejeitando")
+                print(f"  esperado:  {expected}")
                 print(f"  calculado: {computed}")
-                self.stats["hmac_rejected"] = self.stats.get("hmac_rejected", 0) + 1
+                self.stats["hmac_rejected"] += 1
                 return
 
             print(f"[FINALIZE] id={img.image_id}: HMAC válido")
 
-        self.stats["images_complete"] += 1
-
-        if len(data) != img.total_size:
-            print(f"[FINALIZE] id={img.image_id}: tamanho divergente "
-                  f"(esperado {img.total_size}B, obtido {len(data)}B)")
-
-        # Verificação rápida de magic JPEG (SOI + EOI)
-        if not (data[:2] == b"\xff\xd8" and data[-2:] == b"\xff\xd9"):
-            print(f"[FINALIZE] id={img.image_id}: header/footer JPEG inválido")
-
-        ts    = datetime.now().strftime("%Y%m%d_%H%M%S")
-        fname = f"img_{ts}_id{img.image_id:08d}.jpg"
+        # Salvar em disco com nome distinto por modo
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        if img.burst_id is not None:
+            fname = f"img_{ts}_b{img.burst_id:04d}_p{img.position}_id{img.image_id:08d}.jpg"
+        else:
+            fname = f"img_{ts}_id{img.image_id:08d}.jpg"
         fpath = os.path.join(self.args.output_dir, fname)
         try:
             with open(fpath, "wb") as fh:
@@ -342,43 +393,98 @@ class ImageAnalyzer:
 
         print(f"[FINALIZE] id={img.image_id}: {len(data)}B → {fpath}")
 
-        resultado = self.decide_result(img.image_id)
-        self.publish_result_async(img.image_id, resultado)
+        # Fluxo single-shot: publica resultado individual imediatamente
+        if img.burst_id is None:
+            resultado = self.decide_result(img.image_id)
+            self.publish_result_async(img.image_id, resultado,
+                                      id_kind="id")
+            return
 
-    def decide_result(self, image_id: int) -> str:
+        # Fluxo burst: agrega e checa completude
+        with self.lock:
+            if img.burst_id not in self.pending_bursts:
+                self.pending_bursts[img.burst_id] = {}
+                self.burst_started_at[img.burst_id] = time.time()
+
+            self.pending_bursts[img.burst_id][img.position] = img
+            count = len(self.pending_bursts[img.burst_id])
+
+        print(f"[BURST] burst_id={img.burst_id}: "
+              f"{count}/{self.args.burst_count} fotos recebidas")
+
+        if count >= self.args.burst_count:
+            self.complete_burst(img.burst_id)
+
+    # -------------------------------------------------------------------------
+    # Conclusão de burst
+    # -------------------------------------------------------------------------
+
+    def complete_burst(self, burst_id: int) -> None:
+        with self.lock:
+            positions = self.pending_bursts.pop(burst_id, {})
+            self.burst_started_at.pop(burst_id, None)
+
+        if len(positions) != self.args.burst_count:
+            # Não deveria acontecer (só chamado quando count >= burst_count),
+            # mas defensivo.
+            print(f"[BURST] burst_id={burst_id}: completude inconsistente "
+                  f"({len(positions)} fotos) — descartando")
+            self.stats["bursts_failed"] += 1
+            return
+
+        self.stats["bursts_completed"] += 1
+        print(f"[BURST] burst_id={burst_id}: completo com "
+              f"{len(positions)} fotos — decidindo resultado")
+
+        # Decisão agregada, publicada com burst_id
+        resultado = self.decide_result(burst_id)
+        self.publish_result_async(burst_id, resultado, id_kind="burst_id")
+
+    # -------------------------------------------------------------------------
+    # Decisão
+    # -------------------------------------------------------------------------
+
+    def decide_result(self, seed: int) -> str:
+        """Decide o resultado. `seed` é image_id (single-shot) ou
+        burst_id (burst)."""
         if self.args.mode == "always-approve":
             return "aprovado"
         if self.args.mode == "always-reject":
             return "reprovado"
         if self.args.mode == "alternate":
-            return "aprovado" if image_id % 2 == 0 else "reprovado"
+            return "aprovado" if seed % 2 == 0 else "reprovado"
         if self.args.mode == "random":
-            return random.choice(["aprovado", "reprovado"])
+            return "aprovado" if int(time.time() * 1000) % 2 == 0 else "reprovado"
         return "aprovado"
 
     # -------------------------------------------------------------------------
-    # Publicação (async para não bloquear o message loop)
+    # Publicação
     # -------------------------------------------------------------------------
 
-    def publish_result_async(self, image_id: int, resultado: str) -> None:
+    def publish_result_async(self, id_value: int, resultado: str,
+                             id_kind: str) -> None:
+        """`id_kind` é "id" (single-shot) ou "burst_id" (burst)."""
         delay = self.args.analysis_delay
 
         def _worker() -> None:
             if delay > 0:
                 time.sleep(delay)
-            self.publish_result(image_id, resultado)
+            self.publish_result(id_value, resultado, id_kind)
 
         if delay > 0:
             threading.Thread(target=_worker, daemon=True).start()
         else:
-            self.publish_result(image_id, resultado)
+            self.publish_result(id_value, resultado, id_kind)
 
-    def publish_result(self, image_id: int, resultado: str) -> None:
-        payload = json.dumps({"id": image_id, "resultado": resultado})
+    def publish_result(self, id_value: int, resultado: str,
+                       id_kind: str) -> None:
+        # JSON do resultado: {"burst_id": N, "resultado": "..."} em burst
+        #                     {"id": N,       "resultado": "..."} em single
+        payload = json.dumps({id_kind: id_value, "resultado": resultado})
         info = self.client.publish(self.args.topic_result, payload, qos=1)
 
         if info.rc != mqtt.MQTT_ERR_SUCCESS:
-            print(f"[RESULT] erro ao publicar id={image_id}: rc={info.rc}")
+            print(f"[RESULT] erro ao publicar {id_kind}={id_value}: rc={info.rc}")
             return
 
         if resultado == "aprovado":
@@ -386,28 +492,51 @@ class ImageAnalyzer:
         else:
             self.stats["rejected"] += 1
 
-        print(f"[RESULT] id={image_id} → {resultado}")
+        print(f"[RESULT] {id_kind}={id_value} → {resultado}")
 
     # -------------------------------------------------------------------------
     # Timeouts
     # -------------------------------------------------------------------------
 
     def check_timeouts(self) -> None:
-        now     = time.time()
-        expired = []
+        now = time.time()
+        expired_images = []
+        expired_bursts = []
+
         with self.lock:
+            # Imagens individuais (chunks faltando)
             for image_id, img in list(self.pending_images.items()):
                 if now - img.received_at > IMAGE_TIMEOUT_S:
-                    expired.append(img)
+                    expired_images.append(img)
                     del self.pending_images[image_id]
 
-        for img in expired:
+            # Bursts incompletos (fotos não chegaram em tempo)
+            # Damos o dobro do timeout individual para o burst inteiro,
+            # porque as fotos são sequenciais e podem levar 3 s de intervalo.
+            burst_timeout = IMAGE_TIMEOUT_S * 2
+            for burst_id, positions in list(self.pending_bursts.items()):
+                started = self.burst_started_at.get(burst_id, now)
+                if now - started > burst_timeout:
+                    expired_bursts.append((burst_id, dict(positions)))
+                    del self.pending_bursts[burst_id]
+                    self.burst_started_at.pop(burst_id, None)
+
+        for img in expired_images:
             missing = [i for i in range(img.total_chunks) if i not in img.chunks]
             preview = missing[:5]
             suffix  = "..." if len(missing) > 5 else ""
-            print(f"[TIMEOUT] id={img.image_id}: faltam {len(missing)} "
-                  f"chunks {preview}{suffix}")
+            print(f"[TIMEOUT] id={img.image_id}: faltam {len(missing)} chunks "
+                  f"{preview}{suffix}")
             self.stats["images_timeout"] += 1
+
+        for burst_id, positions in expired_bursts:
+            received = sorted(positions.keys())
+            missing  = [p for p in range(self.args.burst_count)
+                        if p not in positions]
+            print(f"[TIMEOUT] burst_id={burst_id}: incompleto. "
+                  f"Recebidas: {received}, faltando: {missing}. "
+                  f"Descartando (firmware vai dar RESULT_TIMEOUT).")
+            self.stats["bursts_timeout"] += 1
 
     def cleanup_loop(self) -> None:
         while self.running:
@@ -425,12 +554,13 @@ class ImageAnalyzer:
         print(" ESTATÍSTICAS")
         print("=" * 60)
         for key, val in self.stats.items():
-            print(f"  {key:20s}: {val}")
+            print(f"  {key:22s}: {val}")
         print("=" * 60)
         print()
 
     def run(self) -> int:
         print(f"[INIT] Modo: {self.args.mode}")
+        print(f"[INIT] Burst count: {self.args.burst_count}")
         print(f"[INIT] Output: {os.path.abspath(self.args.output_dir)}")
         print(f"[INIT] Timeout de imagem: {IMAGE_TIMEOUT_S}s")
         if self.args.analysis_delay > 0:
@@ -440,7 +570,7 @@ class ImageAnalyzer:
             self.client.connect(self.args.broker,
                                 self.args.port,
                                 keepalive=60)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             print(f"[ERRO] Falha ao conectar em "
                   f"{self.args.broker}:{self.args.port}: {exc}")
             return 1
@@ -449,7 +579,7 @@ class ImageAnalyzer:
                                           daemon=True)
         cleanup_thread.start()
 
-        def _sig_handler(signum, frame):  # noqa: ARG001
+        def _sig_handler(signum, frame):
             print("\n[SIGNAL] Encerrando...")
             self.running = False
             self.client.disconnect()
@@ -478,15 +608,25 @@ def build_argparser() -> argparse.ArgumentParser:
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
 
-    # Conexão
-    p.add_argument("--broker", default="localhost",
+    # Broker
+    p.add_argument("--broker",   default="localhost",
                    help="Endereço do broker MQTT")
-    p.add_argument("--port", type=int, default=8883,
+    p.add_argument("--port",     type=int, default=8883,
                    help="Porta MQTT (8883 = TLS, 1883 = plaintext)")
     p.add_argument("--username", default=None,
                    help="Usuário MQTT (opcional)")
     p.add_argument("--password", default=None,
                    help="Senha MQTT (opcional)")
+
+    # TLS
+    p.add_argument("--ca-cert",     default="tools/certs/ca.crt",
+                   help="CA que assinou o cert do broker. Vazio desabilita TLS.")
+    p.add_argument("--client-cert", default="tools/certs/client.crt",
+                   help="Certificado de cliente (mTLS)")
+    p.add_argument("--client-key",  default="tools/certs/client.key",
+                   help="Chave do certificado de cliente (mTLS)")
+    p.add_argument("--insecure", action="store_true",
+                   help="Não verificar hostname (só debug)")
 
     # Tópicos
     p.add_argument("--topic-request", default="lockmaxxing/camera/request",
@@ -496,30 +636,26 @@ def build_argparser() -> argparse.ArgumentParser:
     p.add_argument("--topic-result",  default="lockmaxxing/camera/result",
                    help="Tópico de resultado (JSON)")
 
+    # Burst
+    p.add_argument("--burst-count", type=int, default=3,
+                   help="Fotos esperadas por burst (deve casar com "
+                        "CONFIG_BURST_COUNT do firmware)")
+
     # Comportamento
     p.add_argument("--mode", default="always-approve",
                    choices=["always-approve", "always-reject",
                             "alternate", "random"],
-                   help="Modo de decisão de resultado")
+                   help="Modo de decisão. Em 'alternate', usa image_id "
+                        "(single-shot) ou burst_id (burst).")
     p.add_argument("--analysis-delay", type=float, default=0.0,
                    help="Delay (s) antes de publicar o resultado")
     p.add_argument("--hmac-secret", default=None, metavar="HEX",
-                   help="Segredo HMAC-SHA256 hex (64 chars). "
-                        "Se fornecido, imagens sem assinatura válida são rejeitadas.")
-
-    # TLS
-    p.add_argument("--ca-cert", default="tools/certs/ca.crt",
-                   help="CA que assinou o cert do broker. Vazio desabilita TLS.")
-    p.add_argument("--client-cert", default="tools/certs/client.crt",
-                   help="Certificado de cliente (para mTLS)")
-    p.add_argument("--client-key", default="tools/certs/client.key",
-                   help="Chave do certificado de cliente (para mTLS)")
-    p.add_argument("--insecure", action="store_true",
-                   help="Não verificar hostname (só para debug)")
+                   help="Segredo HMAC-SHA256 hex (64 chars). Se fornecido, "
+                        "imagens sem assinatura válida são rejeitadas.")
 
     # Output
     p.add_argument("--output-dir", default="received_images",
-                   help="Diretório onde as imagens recebidas são salvas")
+                   help="Diretório onde as imagens são salvas")
 
     return p
 

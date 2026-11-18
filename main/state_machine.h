@@ -2,51 +2,39 @@
  * main/state_machine.h — Máquina de estados do fluxo geral
  * =============================================================================
  *
- * Autômato passivo que rastreia onde o sistema está no ciclo:
+ * Autômato passivo que rastreia onde o sistema está no ciclo.
  *
- *   (boot) → INIT → IDLE → CAPTURING → SENDING → WAITING_RESULT
- *                          ↓                                        ↓
- *                       ERROR ← (falhas) ← APPLYING ← (resultado) ─┘
- *                          ↓
- *                        IDLE (após reset)
+ * Existem DOIS fluxos possíveis, escolhidos em COMPILE-TIME por macro
+ * (ver main/config.h §0):
+ *
+ *   SINGLE_SHOT definido:
+ *     INIT → IDLE → CAPTURING → SENDING → WAITING → APPLYING → IDLE
+ *                        ↓ (falhas)
+ *                      ERROR → IDLE
+ *
+ *   SINGLE_SHOT indefinido (padrão, modo burst):
+ *     INIT → IDLE → BURST_CAPTURING ⇄ BURST_INTERVAL → SENDING →
+ *           WAITING → APPLYING → IDLE
+ *                        ↓ (falhas de captura/filtro/timeout)
+ *                   BURST_FAILED → IDLE
+ *
+ * O fluxo single-shot permanece no firmware para depuração — o
+ * comportamento é idêntico ao projeto original antes do burst.
  *
  * CARACTERÍSTICAS DO DESIGN:
  *
- *   - Função PURA: recebe evento, devolve estado. Não bloqueia, não
- *     aloca, não chama APIs de hardware, não toca em MQTT.
+ *   - Função PURA: recebe evento, decide estado. Não bloqueia, não aloca,
+ *     não chama APIs de hardware, não toca em MQTT.
  *
  *   - Sem timeout interno: quem controla tempo é a comm_task, com
- *     xQueueReceive(timeout). Ao expirar, ela sintetiza o evento de
- *     timeout e passa para sm_process_event().
+ *     xQueueReceive(timeout). Ao expirar, ela sintetiza o evento e passa
+ *     para sm_process_event().
  *
- *   - Sem concorrência: só deve ser chamada da comm_task. Se você
- *     adicionar uma segunda chamadora no futuro, precisará de um mutex
- *     externo — a máquina de estados não faz locks.
+ *   - Sem concorrência: chamada apenas pela comm_task.
  *
  *   - Sem ações: as AÇÕES (capturar, enviar, acionar atuador) são
  *     executadas pela comm_task, comparando sm_get_state() com o que
  *     acabou de receber. A máquina de estados só decide o estado.
- *
- * PROTOCOLO DE USO (na comm_task):
- *
- *   sm_init();
- *
- *   while (1) {
- *       sm_event_t evt;
- *       if (xQueueReceive(evt_queue, &evt, portMAX_DELAY) == pdTRUE) {
- *           sm_process_event(evt);
- *       }
- *
- *       switch (sm_get_state()) {
- *       case SM_STATE_CAPTURING:
- *           // enfileirar comando para camera_task
- *           break;
- *       case SM_STATE_SENDING:
- *           // chamar comm_send_image()
- *           break;
- *       ...
- *       }
- *   }
  *
  * Compatível com ESP-IDF 6.1.0 / target esp32s3.
  * ========================================================================== */
@@ -67,78 +55,110 @@ extern "C" {
  * Estados
  * --------------------------------------------------------------------------
  *
- * SM_STATE_INIT     : antes da rede estar pronta; main.c acabou de
- *                     inicializar módulos.
- * SM_STATE_IDLE     : ocioso, aguardando trigger de captura.
- * SM_STATE_CAPTURING: pediu imagem à camera_task, aguardando frame.
- * SM_STATE_SENDING  : enviando chunks ao broker (via comm_task).
- * SM_STATE_WAITING  : enviou tudo, aguardando resposta em /result.
- * SM_STATE_APPLYING : resultado recebido; aguardando actuator_task
- *                     terminar a sequência (LED/servo/buzzer).
- * SM_STATE_ERROR    : erro recuperável; aguardando reset para IDLE.
+ * Estados do fluxo SINGLE-SHOT (valores 0..6, preservados por compatibilidade):
  *
- * Por que não há estado APPROVED/REJECTED:
- *   Aprovação e rejeição são EVENTOS (SM_EVENT_RESULT_APPROVED /
- *   SM_EVENT_RESULT_REJECTED), não estados. Depois do resultado, o
- *   sistema entra em SM_STATE_APPLYING para executar a sequência
- *   correspondente, e só depois volta a IDLE. Isso evita estados
- *   "terminais" e mantém o autômato com 7 valores em vez de 9.
+ *   SM_STATE_INIT      — antes da rede estar pronta (boot)
+ *   SM_STATE_IDLE      — ocioso, aguardando trigger
+ *   SM_STATE_CAPTURING — pediu imagem à camera_task, aguardando frame
+ *   SM_STATE_SENDING   — publicando chunks ao broker
+ *   SM_STATE_WAITING   — enviou tudo, aguardando resposta em /result
+ *   SM_STATE_APPLYING  — resultado recebido, actuator_task executando
+ *   SM_STATE_ERROR     — erro recuperável, aguardando RESET
+ *
+ * Estados do fluxo BURST (valores 7..9):
+ *
+ *   SM_STATE_BURST_CAPTURING — capturando a foto [burst_index] do burst
+ *   SM_STATE_BURST_INTERVAL  — aguardando delay entre fotos (3 s) ou
+ *                              entre retries (500 ms), dependendo de
+ *                              ctx->burst_waiting_retry
+ *   SM_STATE_BURST_FAILED    — burst abortado, executando feedback de
+ *                              falha (beep longo + N piscadas vermelhas)
+ *                              antes de retornar a IDLE
+ *
+ * Por que não há APPROVED/REJECTED como estados:
+ *   São EVENTOS (RESULT_APPROVED/RESULT_REJECTED), não estados. Depois
+ *   do resultado, o sistema entra em APPLYING para executar a sequência,
+ *   e volta a IDLE.
  * -------------------------------------------------------------------------- */
 
 typedef enum {
-    SM_STATE_INIT     = 0,
-    SM_STATE_IDLE     = 1,
-    SM_STATE_CAPTURING= 2,
-    SM_STATE_SENDING  = 3,
-    SM_STATE_WAITING  = 4,
-    SM_STATE_APPLYING = 5,
-    SM_STATE_ERROR    = 6,
+    /* Fluxo single-shot (preservados) */
+    SM_STATE_INIT             = 0,
+    SM_STATE_IDLE             = 1,
+    SM_STATE_CAPTURING        = 2,
+    SM_STATE_SENDING          = 3,
+    SM_STATE_WAITING          = 4,
+    SM_STATE_APPLYING         = 5,
+    SM_STATE_ERROR            = 6,
+
+    /* Fluxo burst (novos) */
+    SM_STATE_BURST_CAPTURING  = 7,
+    SM_STATE_BURST_INTERVAL   = 8,
+    SM_STATE_BURST_FAILED     = 9,
 } sm_state_t;
 
 /* -----------------------------------------------------------------------------
  * Eventos
  * --------------------------------------------------------------------------
  *
- * Cada transição é disparada por um evento. Eventos inválidos para o
- * estado atual são logados e ignorados (a máquina de estados NÃO
- * "consome" o evento de um jeito que cause transição indesejada).
+ * Eventos marcados como [SS] só são emitidos no fluxo single-shot.
+ * Eventos marcados como [BU] só são emitidos no fluxo burst.
+ * Eventos sem marca são comuns aos dois fluxos.
+ *
+ * Os valores 0..15 foram preservados para compatibilidade com qualquer
+ * código que já logue o evento por número (não é o caso hoje, mas é
+ * seguro manter).
  * -------------------------------------------------------------------------- */
 
 typedef enum {
-    /* ---- INIT → IDLE ---- */
+    /* ---- Comuns ---- */
     SM_EVENT_NETWORK_READY    = 0,   /* Wi-Fi + MQTT conectados */
-    SM_EVENT_NETWORK_DOWN     = 1,   /* perda de rede durante idle ou espera */
-
-    /* ---- IDLE → CAPTURING ---- */
-    SM_EVENT_TRIGGER_CAPTURE  = 2,   /* timer expirou ou pedido manual */
-
-    /* ---- CAPTURING → SENDING | ERROR ---- */
-    SM_EVENT_CAPTURE_OK       = 3,   /* camera_task entregou um frame */
-    SM_EVENT_CAPTURE_FAILED   = 4,   /* camera_task falhou */
-    SM_EVENT_CAPTURE_TIMEOUT  = 5,   /* timeout aguardando frame */
-
-    /* ---- SENDING → WAITING | ERROR ---- */
-    SM_EVENT_SEND_OK          = 6,   /* todos os chunks publicados */
-    SM_EVENT_SEND_FAILED      = 7,   /* falha ao publicar (desconexão, etc) */
-
-    /* ---- WAITING → APPLYING | ERROR ---- */
-    SM_EVENT_RESULT_APPROVED  = 8,   /* servidor respondeu "aprovado" */
-    SM_EVENT_RESULT_REJECTED  = 9,   /* servidor respondeu "reprovado" */
-    SM_EVENT_RESULT_TIMEOUT   = 10,  /* sem resposta no prazo */
-    SM_EVENT_RESULT_INVALID   = 11,  /* resposta com image_id diferente
-                                      * ou JSON rejeitado pelo mqtt.c */
-
-    /* ---- APPLYING → IDLE ---- */
-    SM_EVENT_APPLY_DONE       = 12,  /* actuator_task terminou a sequência */
-
-    /* ---- ERROR → IDLE (após delay) ---- */
-    SM_EVENT_RESET            = 13,  /* comm_task decidiu que pode voltar */
-
-    /* ---- Fora de fluxo ---- */
+    SM_EVENT_NETWORK_DOWN     = 1,   /* perda de rede */
     SM_EVENT_ABORT            = 14,  /* desligamento ou reboot iminente */
+    SM_EVENT_RESET            = 13,  /* ERROR → IDLE (após delay) */
 
-    /* ---- Filtro de qualidade ---- */
-    SM_EVENT_CAPTURE_REJECTED = 15,  /* frame não passou nos critérios */
+    /* ---- Single-shot [SS] ---- */
+    SM_EVENT_TRIGGER_CAPTURE  = 2,   /* IDLE → CAPTURING */
+    SM_EVENT_CAPTURE_OK       = 3,   /* CAPTURING → SENDING */
+    SM_EVENT_CAPTURE_FAILED   = 4,   /* CAPTURING → ERROR */
+    SM_EVENT_CAPTURE_TIMEOUT  = 5,   /* CAPTURING → ERROR */
+    SM_EVENT_SEND_OK          = 6,   /* SENDING → WAITING */
+    SM_EVENT_SEND_FAILED      = 7,   /* SENDING → ERROR */
+    SM_EVENT_RESULT_APPROVED  = 8,   /* WAITING → APPLYING */
+    SM_EVENT_RESULT_REJECTED  = 9,   /* WAITING → APPLYING */
+    SM_EVENT_RESULT_TIMEOUT   = 10,  /* WAITING → ERROR */
+    SM_EVENT_RESULT_INVALID   = 11,  /* WAITING → ERROR */
+    SM_EVENT_APPLY_DONE       = 12,  /* APPLYING → IDLE */
+    SM_EVENT_CAPTURE_REJECTED = 15,  /* CAPTURING → IDLE (filtro) */
+
+    /* ---- Burst [BU] ---- */
+    /*
+     * Fluxo feliz:
+     *   IDLE --[TRIGGER_BURST]--> BURST_CAPTURING
+     *   BURST_CAPTURING --[BURST_CAPTURE_OK]--> BURST_INTERVAL
+     *   BURST_INTERVAL --[BURST_NEXT_PHOTO]--> BURST_CAPTURING
+     *   ...
+     *   BURST_INTERVAL --[BURST_ALL_DONE]--> SENDING
+     *   SENDING --[SEND_OK]--> WAITING
+     *   WAITING --[RESULT_APPROVED/REJECTED]--> APPLYING
+     *   APPLYING --[APPLY_DONE]--> IDLE
+     *
+     * Retry de filtro (foto N rejeitada):
+     *   BURST_CAPTURING --[BURST_CAPTURE_REJECTED]--> BURST_INTERVAL
+     *   BURST_INTERVAL --[BURST_RETRY_PHOTO]--> BURST_CAPTURING
+     *
+     * Falha do burst (filtro esgota, timeout global, captura falha):
+     *   BURST_CAPTURING/BURST_INTERVAL --[BURST_FAILED]--> BURST_FAILED
+     *   BURST_FAILED --[BURST_FAILED_DONE]--> IDLE
+     */
+    SM_EVENT_TRIGGER_BURST          = 16,  /* IDLE → BURST_CAPTURING */
+    SM_EVENT_BURST_CAPTURE_OK       = 17,  /* BURST_CAPTURING → BURST_INTERVAL */
+    SM_EVENT_BURST_CAPTURE_REJECTED = 18,  /* BURST_CAPTURING → BURST_INTERVAL (retry) */
+    SM_EVENT_BURST_NEXT_PHOTO       = 19,  /* BURST_INTERVAL → BURST_CAPTURING (próxima foto) */
+    SM_EVENT_BURST_RETRY_PHOTO      = 20,  /* BURST_INTERVAL → BURST_CAPTURING (mesma foto) */
+    SM_EVENT_BURST_ALL_DONE         = 21,  /* BURST_INTERVAL → SENDING */
+    SM_EVENT_BURST_FAILED           = 22,  /* BURST_CAPTURING/BURST_INTERVAL → BURST_FAILED */
+    SM_EVENT_BURST_FAILED_DONE      = 23,  /* BURST_FAILED → IDLE */
 } sm_event_t;
 
 /* -----------------------------------------------------------------------------
@@ -148,10 +168,8 @@ typedef enum {
 /**
  * @brief Inicializa a máquina de estados em SM_STATE_INIT.
  *
- * Deve ser chamada UMA vez, no início de app_main() ou da primeira
- * execução da comm_task — antes de qualquer sm_process_event().
- *
- * Idempotente: chamar de novo reinicializa para SM_STATE_INIT.
+ * Chamar UMA vez em app_main(), antes de qualquer sm_process_event().
+ * Idempotente.
  *
  * @return ESP_OK.
  */
@@ -164,15 +182,11 @@ esp_err_t sm_init(void);
 /**
  * @brief Processa um evento e retorna o (possivelmente novo) estado.
  *
- * Se o evento não for válido para o estado atual, loga um warning e
- * devolve o estado atual inalterado. Nunca retorna erro para o chamador
- * por evento inválido — o chamador não pode reagir de forma útil a isso,
- * e o log já basta para diagnóstico.
+ * Evento inválido para o estado atual → loga warning e mantém estado.
  *
- * @param event  Evento recebido (ver enum sm_event_t).
+ * @param event  Evento recebido.
  *
- * @return O estado APÓS o processamento. Pode ser o mesmo de antes (se
- *         o evento foi ignorado) ou diferente (se houve transição).
+ * @return Estado APÓS o processamento.
  */
 sm_state_t sm_process_event(sm_event_t event);
 
@@ -188,14 +202,14 @@ sm_state_t sm_get_state(void);
 /**
  * @brief Nome legível do estado (para log).
  *
- * Ex: "IDLE", "CAPTURING". Retorna "UNKNOWN" para valores inválidos.
+ * Ex: "IDLE", "BURST_CAPTURING". "UNKNOWN" para valores inválidos.
  */
 const char *sm_get_state_name(sm_state_t state);
 
 /**
  * @brief Nome legível do evento (para log).
  *
- * Ex: "TRIGGER_CAPTURE". Retorna "UNKNOWN" para valores inválidos.
+ * Ex: "TRIGGER_BURST". "UNKNOWN" para valores inválidos.
  */
 const char *sm_get_event_name(sm_event_t event);
 
@@ -206,11 +220,7 @@ const char *sm_get_event_name(sm_event_t event);
 /**
  * @brief Força o estado para SM_STATE_IDLE.
  *
- * Usado em dois cenários:
- *   - Ao final do tratamento de erro (depois do delay de recovery)
- *   - Em abortos controlados (ex: comando de "parar tudo" via MQTT)
- *
- * Loga a transição, porque forçar reset é evento que deve ser raro.
+ * Usado em abortos controlados. Loga a transição.
  *
  * @return ESP_OK.
  */

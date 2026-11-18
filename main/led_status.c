@@ -9,6 +9,7 @@
 #include "esp_log.h"
 #include "esp_err.h"
 #include "led_strip.h"
+
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "portmacro.h"
@@ -23,30 +24,57 @@ static const char *TAG = "LED";
  * Tipos internos
  * ========================================================================== */
 
+/* Padrão de pisca baseado no estado da SM. */
 typedef struct {
-    uint8_t r, g, b;
-} led_rgb_t;
-
-/* Padrão de pisca: período total + fração do período com LED aceso.
- * Ex: {1000, 0.5} = 500 ms aceso, 500 ms apagado, ciclo de 1 s.
- * Fração 1.0 = aceso fixo. Fração 0.0 = apagado. */
-typedef struct {
-    led_rgb_t color;
-    uint16_t  period_ms;
-    float     on_fraction;
+    led_status_color_t color;
+    uint16_t           period_ms;
+    float              on_fraction;
 } led_pattern_t;
 
 /* ============================================================================
- * Estado compartilhado (escrito por qualquer task, lido pela task LED)
+ * Estado compartilhado (protegido por s_led_lock)
  * ========================================================================== */
 
 static portMUX_TYPE       s_led_lock = portMUX_INITIALIZER_UNLOCKED;
-static sm_state_t         s_current_state = SM_STATE_INIT;
-static bool               s_ota_active    = false;
-static bool               s_raw_override  = false;
-static led_rgb_t          s_raw_color     = {0, 0, 0};
+
+static sm_state_t         s_current_state     = SM_STATE_INIT;
+static bool               s_ota_active        = false;
+static bool               s_raw_override      = false;
+static led_status_color_t s_raw_color         = {0, 0, 0};
+
+/* Flag que suspende a task de LED enquanto led_status_flash_and_set()
+ * está controlando o hardware diretamente. Sem isso, a task de 20 Hz
+ * sobrescreveria as cores de flash no meio da sequência. */
+static bool               s_flash_in_progress = false;
 
 static led_strip_handle_t s_strip = NULL;
+
+/* ============================================================================
+ * Aplicação direta no hardware (chamada com s_led_lock fora do hold)
+ * ========================================================================== */
+
+static void apply_color(led_status_color_t c)
+{
+    if (s_strip == NULL) {
+        return;
+    }
+
+    /* Brilho global escala cada componente. */
+    uint32_t scale = CONFIG_LOCKMAXXING_LED_BRIGHTNESS;
+    uint32_t r = ((uint32_t)c.r * scale) / 255;
+    uint32_t g = ((uint32_t)c.g * scale) / 255;
+    uint32_t b = ((uint32_t)c.b * scale) / 255;
+
+    if (r == 0 && g == 0 && b == 0) {
+        led_strip_clear(s_strip);
+        return;
+    }
+
+    esp_err_t err = led_strip_set_pixel(s_strip, 0, r, g, b);
+    if (err == ESP_OK) {
+        led_strip_refresh(s_strip);
+    }
+}
 
 /* ============================================================================
  * Inicialização do driver
@@ -55,10 +83,10 @@ static led_strip_handle_t s_strip = NULL;
 static esp_err_t strip_init(void)
 {
     led_strip_config_t strip_cfg = {
-        .strip_gpio_num              = CONFIG_LED_WS2812_GPIO,
-        .max_leds                    = CONFIG_LED_WS2812_COUNT,
-        .led_model                   = LED_MODEL_WS2812,
-        .color_component_format      = LED_STRIP_COLOR_COMPONENT_FMT_GRB,
+        .strip_gpio_num         = CONFIG_LED_WS2812_GPIO,
+        .max_leds               = CONFIG_LED_WS2812_COUNT,
+        .led_model              = LED_MODEL_WS2812,
+        .color_component_format = LED_STRIP_COLOR_COMPONENT_FMT_GRB,
         .flags = {
             .invert_out = false,
         },
@@ -69,7 +97,7 @@ static esp_err_t strip_init(void)
         .resolution_hz     = 10 * 1000 * 1000,   /* 10 MHz = 100 ns/tick */
         .mem_block_symbols = 64,
         .flags = {
-            .with_dma = false,                   /* 1 LED: DMA desnecessário */
+            .with_dma = false,
         },
     };
 
@@ -80,7 +108,6 @@ static esp_err_t strip_init(void)
         return err;
     }
 
-    /* Estado inicial: apagado */
     led_strip_clear(s_strip);
     ESP_LOGI(TAG, "LED WS2812 inicializado (GPIO %d, RMT 10 MHz)",
              CONFIG_LED_WS2812_GPIO);
@@ -95,34 +122,43 @@ static led_pattern_t pattern_for_state(sm_state_t state)
 {
     switch (state) {
     case SM_STATE_INIT:
-        /* Azul piscando devagar: aguardando rede */
         return (led_pattern_t){ {0, 0, 180}, 1000, 0.5f };
 
     case SM_STATE_IDLE:
-        /* Verde fixo em brilho baixo: pronto, ocioso */
         return (led_pattern_t){ {0, 180, 0}, 1000, 1.0f };
 
     case SM_STATE_CAPTURING:
-        /* Azul piscando rápido: câmera ativa */
         return (led_pattern_t){ {0, 0, 180}, 300, 0.5f };
 
     case SM_STATE_SENDING:
-        /* Amarelo piscando médio: enviando dados */
         return (led_pattern_t){ {180, 180, 0}, 500, 0.6f };
 
     case SM_STATE_WAITING:
-        /* Ciano pulsando lento: aguardando servidor */
         return (led_pattern_t){ {0, 180, 180}, 1200, 0.3f };
 
     case SM_STATE_APPLYING:
-        /* Cor depende do resultado — aproximação: verde se aprovado
-         * recente, vermelho se reprovado. O actuator_task já sinaliza
-         * via LED físico; aqui usamos verde fixo como "processando". */
+        /* O tasks.c seta cor explícita via led_status_set_raw() em
+         * APPLYING (verde brilhante se aprovado, vermelho se reprovado).
+         * Este padrão só serve de fallback caso o raw não seja setado. */
         return (led_pattern_t){ {0, 180, 0}, 1000, 1.0f };
 
     case SM_STATE_ERROR:
-        /* Vermelho piscando: falha recuperável */
         return (led_pattern_t){ {180, 0, 0}, 500, 0.5f };
+
+    /* --- Estados de burst ---
+     * Durante BURST_CAPTURING e BURST_INTERVAL, o tasks.c mantém o LED
+     * em W (branco) via led_status_set_raw(). Os flashes em C (laranja)
+     * são aplicados por led_status_flash_and_set() na actuator_task.
+     * Esses padrões só servem de fallback caso raw não seja setado. */
+    case SM_STATE_BURST_CAPTURING:
+        return (led_pattern_t){ {180, 180, 180}, 1000, 1.0f };
+    case SM_STATE_BURST_INTERVAL:
+        return (led_pattern_t){ {180, 180, 180}, 1000, 1.0f };
+
+    /* BURST_FAILED: feedback controlado pelo atuador via flash vermelho.
+     * Fallback é vermelho fixo. */
+    case SM_STATE_BURST_FAILED:
+        return (led_pattern_t){ {180, 0, 0}, 1000, 1.0f };
 
     default:
         return (led_pattern_t){ {0, 0, 0}, 1000, 0.0f };
@@ -130,7 +166,7 @@ static led_pattern_t pattern_for_state(sm_state_t state)
 }
 
 /* ============================================================================
- * Task de animação
+ * Task de animação (20 Hz)
  * ========================================================================== */
 
 #define LED_TICK_MS  50
@@ -141,25 +177,31 @@ static void led_task(void *arg)
     TickType_t start = xTaskGetTickCount();
 
     while (1) {
-        /* Snapshot do estado atual (protegido por spinlock) */
+        /* Snapshot do estado (protegido por spinlock). */
         portENTER_CRITICAL(&s_led_lock);
-        sm_state_t  st        = s_current_state;
-        bool        ota       = s_ota_active;
-        bool        raw       = s_raw_override;
-        led_rgb_t   raw_color = s_raw_color;
+        bool              in_flash = s_flash_in_progress;
+        sm_state_t        st       = s_current_state;
+        bool              ota      = s_ota_active;
+        bool              raw      = s_raw_override;
+        led_status_color_t raw_c   = s_raw_color;
         portEXIT_CRITICAL(&s_led_lock);
 
-        /* Escolha do padrão */
+        /* Durante um flash bloqueante, o LED é controlado por
+         * led_status_flash_and_set(). A task só dorme para não brigar. */
+        if (in_flash) {
+            vTaskDelay(pdMS_TO_TICKS(LED_TICK_MS));
+            continue;
+        }
+
         led_pattern_t p;
         if (raw) {
-            p = (led_pattern_t){ raw_color, 1000, 1.0f };
+            p = (led_pattern_t){ raw_c, 1000, 1.0f };
         } else if (ota) {
-            p = (led_pattern_t){ {120, 0, 180}, 150, 0.5f };  /* roxo rápido */
+            p = (led_pattern_t){ {120, 0, 180}, 150, 0.5f };
         } else {
             p = pattern_for_state(st);
         }
 
-        /* Calcula se o LED deve estar aceso neste instante */
         bool on;
         if (p.on_fraction >= 0.99f) {
             on = true;
@@ -169,27 +211,13 @@ static void led_task(void *arg)
             on = true;
         } else {
             TickType_t now      = xTaskGetTickCount();
-            uint32_t elapsed_ms = (uint32_t)((now - start) * portTICK_PERIOD_MS);
-            uint32_t phase_ms   = elapsed_ms % p.period_ms;
-            uint32_t on_ms      = (uint32_t)(p.period_ms * p.on_fraction);
+            uint32_t   elapsed  = (uint32_t)((now - start) * portTICK_PERIOD_MS);
+            uint32_t   phase_ms = elapsed % p.period_ms;
+            uint32_t   on_ms    = (uint32_t)(p.period_ms * p.on_fraction);
             on = (phase_ms < on_ms);
         }
 
-        /* Aplica no LED */
-        if (on) {
-            /* Brilho global escala cada componente */
-            uint32_t scale = CONFIG_LOCKMAXXING_LED_BRIGHTNESS;
-            uint32_t r = ((uint32_t)p.color.r * scale) / 255;
-            uint32_t g = ((uint32_t)p.color.g * scale) / 255;
-            uint32_t b = ((uint32_t)p.color.b * scale) / 255;
-
-            esp_err_t err = led_strip_set_pixel(s_strip, 0, r, g, b);
-            if (err == ESP_OK) {
-                led_strip_refresh(s_strip);
-            }
-        } else {
-            led_strip_clear(s_strip);
-        }
+        apply_color(on ? p.color : (led_status_color_t){0, 0, 0});
 
         vTaskDelay(pdMS_TO_TICKS(LED_TICK_MS));
     }
@@ -213,9 +241,9 @@ esp_err_t led_status_init(void)
     BaseType_t ok = xTaskCreate(
         led_task,
         "led_status",
-        2048 / sizeof(StackType_t),   /* stack pequena — só math e RMT */
+        2048 / sizeof(StackType_t),
         NULL,
-        1,                             /* prioridade mínima (acima de IDLE) */
+        1,
         NULL);
 
     if (ok != pdPASS) {
@@ -231,7 +259,7 @@ void led_status_set(sm_state_t state)
 {
     portENTER_CRITICAL(&s_led_lock);
     s_current_state = state;
-    s_raw_override  = false;   /* limpa override ao voltar ao normal */
+    s_raw_override  = false;
     portEXIT_CRITICAL(&s_led_lock);
 }
 
@@ -246,6 +274,49 @@ void led_status_set_raw(uint8_t r, uint8_t g, uint8_t b)
 {
     portENTER_CRITICAL(&s_led_lock);
     s_raw_override = true;
-    s_raw_color    = (led_rgb_t){ r, g, b };
+    s_raw_color    = (led_status_color_t){ r, g, b };
+    portEXIT_CRITICAL(&s_led_lock);
+}
+
+void led_status_flash_and_set(const led_status_color_t *color,
+                              const led_status_color_t *return_color,
+                              uint32_t on_ms,
+                              uint32_t off_ms,
+                              uint32_t count)
+{
+    if (color == NULL || return_color == NULL || count == 0) {
+        return;
+    }
+    if (s_strip == NULL) {
+        return;
+    }
+
+    /* Suspende a task de LED: a partir daqui, somos os únicos donos
+     * do hardware até terminar. */
+    portENTER_CRITICAL(&s_led_lock);
+    s_flash_in_progress = true;
+    /* Limpa override/raw: o flash manda no LED enquanto durar. */
+    s_raw_override = false;
+    s_ota_active   = false;
+    portEXIT_CRITICAL(&s_led_lock);
+
+    for (uint32_t i = 0; i < count; i++) {
+        apply_color(*color);
+        vTaskDelay(pdMS_TO_TICKS(on_ms));
+
+        apply_color((led_status_color_t){ 0, 0, 0 });
+        vTaskDelay(pdMS_TO_TICKS(off_ms));
+    }
+
+    /* Fixa na cor de retorno. */
+    apply_color(*return_color);
+
+    /* Atualiza estado interno para refletir a cor fixada: a task de LED
+     * ao retomar vai ver `raw_override = true` com a cor de retorno,
+     * evitando um "flash" para o padrão do estado por um tick. */
+    portENTER_CRITICAL(&s_led_lock);
+    s_raw_override      = true;
+    s_raw_color         = *return_color;
+    s_flash_in_progress = false;
     portEXIT_CRITICAL(&s_led_lock);
 }

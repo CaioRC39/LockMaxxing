@@ -117,10 +117,15 @@ static SemaphoreHandle_t s_upload_buf_mutex = NULL;
 // Protótipos
 /* Forward decl — precisa existir antes de ser usada em httpd_uri_t. */
 static esp_err_t update_post_handler(httpd_req_t *req);
-static esp_err_t pull_ota_post_handler(httpd_req_t *req);
 static esp_err_t status_get_handler(httpd_req_t *req);
 static esp_err_t factory_reset_handler(httpd_req_t *req);
 static esp_err_t admin_config_handler(httpd_req_t *req); 
+
+#if CONFIG_LOCKMAXXING_OTA_PULL_ENDPOINT_ENABLE
+
+static esp_err_t pull_ota_post_handler(httpd_req_t *req);
+
+#endif /* CONFIG_LOCKMAXXING_OTA_PULL_ENDPOINT_ENABLE */
 
 /* -----------------------------------------------------------------------------
  * Helpers de resposta HTTP
@@ -1060,6 +1065,7 @@ static void log_listen_address(uint16_t port)
                       "--insecure no cliente Python");
 }
 
+
 #if CONFIG_LOCKMAXXING_OTA_PULL_ENDPOINT_ENABLE
 
 /* Callback do pull OTA. Roda na task do ota_client (prioridade 5). */
@@ -1156,6 +1162,7 @@ static const httpd_uri_t uri_post_pull_ota = {
 };
 
 #endif /* CONFIG_LOCKMAXXING_OTA_PULL_ENDPOINT_ENABLE */
+
 
 static esp_err_t factory_reset_handler(httpd_req_t *req)
 {

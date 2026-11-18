@@ -1,25 +1,29 @@
 /* =============================================================================
- * main/actuators.h — Controle dos atuadores (LEDs, buzzer, servo)
+ * main/actuators.h — Controle dos atuadores (servo e buzzer)
  * =============================================================================
  *
  * Hardware controlado:
- *   - LED verde    (GPIO 1)  → aprovação
- *   - LED vermelho (GPIO 2)  → reprovação
- *   - Buzzer       (GPIO 3)  → reprovação (ativo: liga/desliga)
- *   - Servo SG90   (GPIO 21) → aprovação (PWM via LEDC timer 1, canal 1)
+ *   - Buzzer ativo (GPIO 3): liga/desliga digital
+ *   - Servo SG90 (GPIO 21): PWM via LEDC timer 1, canal 1
+ *
+ * O LED verde/vermelho discretos foram removidos. Toda a sinalização
+ * visual usa o WS2812 onboard (ver led_status.h). Este módulo chama
+ * led_status_flash_and_set() para o feedback de captura do burst.
  *
  * O servo usa LEDC_TIMER_1 / LEDC_CHANNEL_1 porque o driver da câmera
- * já ocupa TIMER_0/CHANNEL_0 para gerar o XCLK. Essa separação é
- * obrigatória (ver config.h).
+ * ocupa TIMER_0/CHANNEL_0 para o XCLK. Essa separação é obrigatória
+ * (ver config.h).
  *
  * CONTEXTO DE USO:
- *   - actuators_init() / actuators_self_test(): chamados em app_main,
- *     antes das tasks. Sem concorrência.
- *   - actuators_apply_result(): chamado pela actuator_task, uma vez por
- *     comando recebido. Bloqueia ~4 s.
- *   - Setters individuais (set_led_*, set_buzzer, set_servo_angle):
- *     use apenas em self_test ou em diagnóstico dentro da actuator_task.
- *     Não chame de múltiplas tasks — os GPIOs não têm mutex.
+ *   - actuators_init() / actuators_self_test(): app_main, sem concorrência
+ *   - actuators_apply_result(): actuator_task, ~3 s bloqueante (single-shot)
+ *   - actuators_photo_flash(): actuator_task, ~500 ms bloqueante (burst)
+ *   - actuators_burst_failed_feedback(): actuator_task, ~4,4 s bloqueante (burst)
+ *   - Setters individuais: apenas actuator_task (self-test/diagnóstico)
+ *
+ * Thread-safety: as funções chamam led_status_* e GPIO, ambos internamente
+ * protegidos. O servo é acessado apenas por actuator_task (comunicação
+ * via fila), então não há race no LEDC.
  *
  * Compatível com ESP-IDF 6.1.0 / target esp32s3.
  * ========================================================================== */
@@ -41,13 +45,14 @@ extern "C" {
  * -------------------------------------------------------------------------- */
 
 /*
- * Resultado de uma "análise" a ser materializado pelos atuadores.
- * A máquina de estados decide este valor a partir da resposta do servidor
- * MQTT e o envia à actuator_task, que chama actuators_apply_result().
+ * Resultado de uma "análise" a ser materializado pelos atuadores no fluxo
+ * single-shot. No fluxo burst, o resultado agregado chega por
+ * COMM_MSG_RESULT e a actuator_task chama actuators_apply_result() uma
+ * única vez ao final do burst.
  */
 typedef enum {
-    ACTUATOR_RESULT_APPROVED = 0,   /* LED verde + servo             */
-    ACTUATOR_RESULT_REJECTED = 1,   /* LED vermelho + buzzer         */
+    ACTUATOR_RESULT_APPROVED = 0,
+    ACTUATOR_RESULT_REJECTED = 1,
 } actuator_result_t;
 
 /* -----------------------------------------------------------------------------
@@ -55,95 +60,112 @@ typedef enum {
  * -------------------------------------------------------------------------- */
 
 /**
- * @brief Inicializa os GPIOs dos LEDs e buzzer e o canal LEDC do servo.
+ * @brief Inicializa o buzzer (GPIO) e o canal LEDC do servo.
  *
- * Deve ser chamada uma única vez, em app_main().
- *
- * Efeitos:
- *   - Configura LED verde, LED vermelho e buzzer como saída digital.
- *   - Deixa todos apagados/desligados.
- *   - Configura LEDC_TIMER_1 a 50 Hz, resolução 13 bits.
- *   - Configura LEDC_CHANNEL_1 ligado a CONFIG_GPIO_SERVO.
- *   - Posiciona o servo em HOME (~0°) e espera o movimento terminar.
+ * Deve ser chamada uma única vez em app_main(). Requer led_status_init()
+ * já ter sido chamada (o self-test usa o WS2812 como feedback).
  *
  * @return ESP_OK em sucesso.
- *         ESP_FAIL se algum gpio_config ou ledc_config falhar.
+ *         ESP_FAIL se gpio_config ou ledc_config falhar.
  */
 esp_err_t actuators_init(void);
 
 /**
- * @brief Executa uma sequência rápida de teste (~1 segundo).
+ * @brief Executa uma sequência curta de self-test (~1 s).
  *
- * Acende o LED verde 200 ms, o vermelho 200 ms, toca o buzzer 100 ms,
- * e faz o servo ir para 0° → 180° → 90° em ~600 ms. Total ~1 s.
+ * Pisca o WS2812 verde, depois vermelho, toca o buzzer 100 ms, e faz o
+ * servo ir para 0° → 180° → 0°. Bloqueia a task chamadora.
  *
- * Serve como sanity-check em hardware logo após actuators_init().
- * Bloqueia a task chamadora durante o teste.
- *
- * @return ESP_OK se todas as operações completaram.
+ * @return ESP_OK se tudo completou.
  */
 esp_err_t actuators_self_test(void);
 
 /* -----------------------------------------------------------------------------
- * Ações de alto nível
+ * Ações de alto nível — fluxo single-shot
  * -------------------------------------------------------------------------- */
 
 /**
- * @brief Materializa o resultado de uma análise.
+ * @brief Materializa o resultado de uma análise (modo single-shot).
  *
- * Bloqueia até a sequência terminar. Deve ser chamada pela actuator_task
- * quando ela recebe um comando de resultado via fila.
+ * Bloqueia ~3 s. Chamada pela actuator_task ao receber
+ * ACTUATOR_CMD_APPLY_RESULT.
  *
- * Sequência APROVADO:
- *   1. LED vermelho off
- *   2. LED verde on
- *   3. Servo vai para CONFIG_SERVO_DUTY_APPROVED (~90°) em
- *      CONFIG_SERVO_RETURN_MS
- *   4. Aguarda CONFIG_SERVO_HOLD_MS
- *   5. Servo volta para o centro (~90°)
- *   6. Aguarda CONFIG_SERVO_RETURN_MS
- *   7. LED verde off
- *
- * Sequência REPROVADO:
- *   1. LED verde off
- *   2. LED vermelho on
- *   3. Buzzer on
- *   4. Aguarda CONFIG_BUZZER_DURATION_MS
- *   5. Buzzer off
- *   6. LED vermelho off
- *
- * Tempo total:
- *   Aprovado:  ~ (RETURN_MS + HOLD_MS + RETURN_MS) ≈ 3.1 s
- *   Reprovado: ~ BUZZER_DURATION_MS ≈ 3.0 s
+ * Sequência APROVADO: servo sweep (0°→180°→hold→0°) + WS2812 verde
+ * Sequência REPROVADO: buzzer 3 s + WS2812 vermelho
  *
  * @param result  ACTUATOR_RESULT_APPROVED ou ACTUATOR_RESULT_REJECTED.
  *
  * @return ESP_OK em sucesso.
- *         ESP_ERR_INVALID_ARG se result não for um valor válido.
+ *         ESP_ERR_INVALID_ARG se result inválido.
  *         ESP_ERR_INVALID_STATE se actuators_init() não foi chamada.
  */
 esp_err_t actuators_apply_result(actuator_result_t result);
 
 /**
- * @brief Desliga tudo imediatamente.
+ * @brief Desliga tudo imediatamente (servo em HOME, buzzer off, WS2812 off).
  *
- * LEDs off, buzzer off, servo em posição neutra. Útil em casos de erro
- * ou em um "botão de pânico". Não bloqueia (exceto pelo tempo de
- * movimento do servo, que é irrelevante aqui porque não esperamos).
+ * Não bloqueia exceto pelo tempo de movimento do servo.
  *
  * @return ESP_OK.
  */
 esp_err_t actuators_all_off(void);
 
 /* -----------------------------------------------------------------------------
- * Controle individual (diagnóstico)
+ * Feedback do modo burst
  * --------------------------------------------------------------------------
- * LED verde/vermelho foram substituídos pelo WS2812 onboard (ver led_status.h).
- * O feedback visual de aprovação/reprovação agora é feito pela máquina de
- * estados via led_status_set_raw() em on_enter_state(APPLYING).
  *
- * Estes setters existem para diagnóstico dentro da actuator_task.
+ * Chamadas pela actuator_task quando recebe ACTUATOR_CMD_PHOTO_FLASH ou
+ * ACTUATOR_CMD_BURST_FAILED. Bloqueiam a actuator_task durante a execução,
+ * mas a captura em si (camera_task) continua em paralelo — a actuator_task
+ * não participa do fluxo de captura.
  * -------------------------------------------------------------------------- */
+
+/**
+ * @brief Feedback de captura bem-sucedida (uma foto do burst).
+ *
+ * Sequência:
+ *   1. Beep curto (CONFIG_BURST_QUICK_BEEP_MS)
+ *   2. Pisca o WS2812 em C (laranja) CONFIG_BURST_FLASH_COUNT vezes
+ *      com CONFIG_BURST_FLASH_ON_MS aceso / CONFIG_BURST_FLASH_OFF_MS
+ *      apagado entre elas
+ *   3. Deixa o WS2812 fixo em W (branco) para aguardar a próxima foto
+ *
+ * Bloqueia por ~(QUICK_BEEP_MS + FLASH_COUNT × (ON+OFF) + overhead).
+ * Com defaults: ~100 + 2×(100+100) + ~50 = ~450 ms.
+ */
+void actuators_photo_flash(void);
+
+/**
+ * @brief Feedback de falha do burst (filtro esgotou, timeout global, etc.).
+ *
+ * Sequência:
+ *   1. Beep longo (CONFIG_BURST_FAILED_BEEP_MS)
+ *   2. Pisca o WS2812 em vermelho CONFIG_BURST_FAILED_FLASH_COUNT vezes
+ *      com CONFIG_BURST_FAILED_FLASH_ON_MS aceso / OFF_MS apagado
+ *   3. Deixa o WS2812 apagado
+ *
+ * Bloqueia por ~(FAILED_BEEP_MS + FAILED_FLASH_COUNT × (ON+OFF)).
+ * Com defaults: ~2000 + 6×(200+200) = ~4,4 s.
+ *
+ * Após esta função retornar, a actuator_task enfileira
+ * COMM_MSG_BURST_FAILED_DONE para a máquina de estados transicionar
+ * BURST_FAILED → IDLE.
+ */
+void actuators_burst_failed_feedback(void);
+
+/**
+ * @brief Feedback de rejeição de uma foto (filtro rejeitou, vai retentar).
+ *
+ * Beep curto + piscada vermelha 1× rápida, depois volta a W (branco).
+ * Distinto do feedback de captura OK (laranja) e do feedback de falha
+ * do burst (vermelho 6× + beep longo).
+ */
+void actuators_reject_flash(void);
+
+/* -----------------------------------------------------------------------------
+ * Controle individual (diagnóstico dentro da actuator_task)
+ * -------------------------------------------------------------------------- */
+
 esp_err_t actuators_set_buzzer(bool on);
 esp_err_t actuators_set_servo_angle(uint8_t degrees);
 

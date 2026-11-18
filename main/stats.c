@@ -15,18 +15,26 @@ static const char *TAG = "STATS";
 
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 
-/* Estado interno */
-static uint32_t s_captured          = 0;
-static uint32_t s_sent              = 0;
-static uint32_t s_rejected_quality  = 0;
-static uint32_t s_rejected_network  = 0;
+/* --- Estado interno (todas as variáveis protegidas por s_lock) --- */
 
-static double   s_sum_brightness    = 0.0;
-static double   s_sum_sharpness     = 0.0;
-static uint32_t s_quality_samples   = 0;
+/* Contadores por foto */
+static uint32_t s_captured         = 0;
+static uint32_t s_sent             = 0;
+static uint32_t s_rejected_quality = 0;
+static uint32_t s_rejected_network = 0;
 
+/* Contadores por burst */
+static uint32_t s_bursts_completed = 0;
+static uint32_t s_bursts_failed    = 0;
+
+/* Running average do filtro de qualidade */
+static double   s_sum_brightness   = 0.0;
+static double   s_sum_sharpness    = 0.0;
+static uint32_t s_quality_samples  = 0;
+
+/* Último resultado e último erro */
 static stats_last_result_t s_last_result = STATS_LAST_RESULT_NONE;
-static char s_last_error[64] = {0};
+static char                s_last_error[64] = {0};
 
 void app_stats_init(void)
 {
@@ -35,6 +43,8 @@ void app_stats_init(void)
     s_sent             = 0;
     s_rejected_quality = 0;
     s_rejected_network = 0;
+    s_bursts_completed = 0;
+    s_bursts_failed    = 0;
     s_sum_brightness   = 0.0;
     s_sum_sharpness    = 0.0;
     s_quality_samples  = 0;
@@ -44,6 +54,10 @@ void app_stats_init(void)
 
     ESP_LOGI(TAG, "Módulo de estatísticas inicializado");
 }
+
+/* ============================================================================
+ * Contadores por foto
+ * ========================================================================== */
 
 void stats_inc_captured(void)
 {
@@ -73,6 +87,28 @@ void stats_inc_rejected_network(void)
     portEXIT_CRITICAL(&s_lock);
 }
 
+/* ============================================================================
+ * Contadores por burst
+ * ========================================================================== */
+
+void stats_inc_burst_completed(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    s_bursts_completed++;
+    portEXIT_CRITICAL(&s_lock);
+}
+
+void stats_inc_burst_failed(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    s_bursts_failed++;
+    portEXIT_CRITICAL(&s_lock);
+}
+
+/* ============================================================================
+ * Métricas e resultado
+ * ========================================================================== */
+
 void stats_record_quality(float brightness, float sharpness)
 {
     portENTER_CRITICAL(&s_lock);
@@ -99,6 +135,10 @@ void stats_set_last_error(const char *msg)
     ESP_LOGD(TAG, "last_error = '%s'", msg);
 }
 
+/* ============================================================================
+ * Snapshot
+ * ========================================================================== */
+
 void stats_snapshot(stats_snapshot_t *out)
 {
     if (out == NULL) return;
@@ -108,6 +148,8 @@ void stats_snapshot(stats_snapshot_t *out)
     out->images_sent             = s_sent;
     out->images_rejected_quality = s_rejected_quality;
     out->images_rejected_network = s_rejected_network;
+    out->bursts_completed        = s_bursts_completed;
+    out->bursts_failed           = s_bursts_failed;
     out->last_result             = s_last_result;
 
     if (s_quality_samples > 0) {

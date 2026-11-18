@@ -1,5 +1,5 @@
 /* =============================================================================
- * main/actuators.c — Servo e buzzer (LED visual delegado ao WS2812)
+ * main/actuators.c — Servo e buzzer (LED delegado ao WS2812)
  * ========================================================================== */
 
 #include <stdbool.h>
@@ -40,7 +40,9 @@ static esp_err_t servo_set_duty(uint32_t duty)
 {
     esp_err_t err = ledc_set_duty(LEDC_LOW_SPEED_MODE,
                                   CONFIG_SERVO_CHANNEL, duty);
-    if (err != ESP_OK) return err;
+    if (err != ESP_OK) {
+        return err;
+    }
     return ledc_update_duty(LEDC_LOW_SPEED_MODE, CONFIG_SERVO_CHANNEL);
 }
 
@@ -57,9 +59,7 @@ esp_err_t actuators_init(void)
 
     ESP_LOGI(TAG, "Inicializando atuadores (buzzer + servo; LED via WS2812)");
 
-    /* -------------------------------------------------------------------------
-     * Buzzer — saída digital
-     * ---------------------------------------------------------------------- */
+    /* --- Buzzer (saída digital) --- */
     gpio_config_t io_cfg = {
         .pin_bit_mask = (1ULL << CONFIG_GPIO_BUZZER),
         .mode         = GPIO_MODE_OUTPUT,
@@ -74,9 +74,7 @@ esp_err_t actuators_init(void)
     }
     gpio_write(CONFIG_GPIO_BUZZER, false, CONFIG_LEVEL_BUZZER_ON);
 
-    /* -------------------------------------------------------------------------
-     * Servo — timer e canal LEDC (canal 1, câmera usa canal 0)
-     * ---------------------------------------------------------------------- */
+    /* --- Servo (LEDC timer 1, canal 1) --- */
     ledc_timer_config_t timer_cfg = {
         .speed_mode      = LEDC_LOW_SPEED_MODE,
         .duty_resolution = CONFIG_SERVO_TIMER_RES,
@@ -121,17 +119,17 @@ esp_err_t actuators_self_test(void)
 {
     if (!g_initialized) return ESP_ERR_INVALID_STATE;
 
-    /* Feedback visual via WS2812 (led_status task precisa estar ativa) */
-    ESP_LOGI(TAG, "Self-test: verde (WS2812)");
-    led_status_set_raw(0, 200, 0);
-    vTaskDelay(pdMS_TO_TICKS(200));
+    /* Feedback visual via WS2812 (a task de LED precisa estar ativa;
+     * led_status_init() deve ter sido chamada antes em app_main). */
+    static const led_status_color_t green = {0, 200, 0};
+    static const led_status_color_t red   = {200, 0, 0};
+    static const led_status_color_t off   = {0, 0, 0};
 
-    ESP_LOGI(TAG, "Self-test: vermelho (WS2812)");
-    led_status_set_raw(200, 0, 0);
-    vTaskDelay(pdMS_TO_TICKS(200));
+    ESP_LOGI(TAG, "Self-test: LED verde (WS2812)");
+    led_status_flash_and_set(&green, &off, 200, 0, 1);
 
-    led_status_set_raw(0, 0, 0);
-    vTaskDelay(pdMS_TO_TICKS(100));
+    ESP_LOGI(TAG, "Self-test: LED vermelho (WS2812)");
+    led_status_flash_and_set(&red, &off, 200, 0, 1);
 
     ESP_LOGI(TAG, "Self-test: buzzer");
     actuators_set_buzzer(true);
@@ -149,11 +147,7 @@ esp_err_t actuators_self_test(void)
 }
 
 /* ============================================================================
- * Sequências de resultado
- * ============================================================================
- * NOTA: o LED WS2812 é controlado por tasks.c em on_enter_state(APPLYING),
- * que já conhece o resultado (pending_apply_approved). Esta função não toca
- * no LED — só servo e buzzer.
+ * Sequência de resultado (single-shot)
  * ========================================================================== */
 
 esp_err_t actuators_apply_result(actuator_result_t result)
@@ -164,6 +158,9 @@ esp_err_t actuators_apply_result(actuator_result_t result)
     case ACTUATOR_RESULT_APPROVED:
         ESP_LOGI(TAG, "APROVADO: servo sweep");
 
+        /* Cor explícita no WS2812 para o resultado (sobrepõe o estado) */
+        led_status_set_raw(0, 200, 0);
+
         servo_set_duty(CONFIG_SERVO_DUTY_APPROVED);
         vTaskDelay(pdMS_TO_TICKS(CONFIG_SERVO_RETURN_MS));
 
@@ -172,15 +169,21 @@ esp_err_t actuators_apply_result(actuator_result_t result)
         servo_set_duty(angle_to_duty(0));
         vTaskDelay(pdMS_TO_TICKS(CONFIG_SERVO_RETURN_MS));
 
+        led_status_set_raw(0, 0, 0);
+
         ESP_LOGI(TAG, "Aprovação concluída");
         return ESP_OK;
 
     case ACTUATOR_RESULT_REJECTED:
-        ESP_LOGI(TAG, "REPROVADO: buzzer");
+        ESP_LOGI(TAG, "REPROVADO: buzzer + LED vermelho");
+
+        led_status_set_raw(200, 0, 0);
 
         actuators_set_buzzer(true);
         vTaskDelay(pdMS_TO_TICKS(CONFIG_BUZZER_DURATION_MS));
         actuators_set_buzzer(false);
+
+        led_status_set_raw(0, 0, 0);
 
         ESP_LOGI(TAG, "Reprovação concluída");
         return ESP_OK;
@@ -199,12 +202,89 @@ esp_err_t actuators_all_off(void)
         servo_set_duty(angle_to_duty(0));
     }
 
-    /* Reseta o WS2812 para preto. A SM deve transicionar para IDLE logo
-     * em seguida (via sm_force_idle), que chamará led_status_set(IDLE)
-     * e restaurará a cor de estado. */
     led_status_set_raw(0, 0, 0);
 
     return ESP_OK;
+}
+
+/* ============================================================================
+ * Feedback do modo burst
+ * ========================================================================== */
+
+void actuators_photo_flash(void)
+{
+    if (!g_initialized) {
+        ESP_LOGW(TAG, "actuators_photo_flash: atuadores não inicializados");
+        return;
+    }
+
+    ESP_LOGD(TAG, "Photo flash: beep %d ms + %d piscadas em C (laranja)",
+             CONFIG_BURST_QUICK_BEEP_MS, CONFIG_BURST_FLASH_COUNT);
+
+    /* Beep curto */
+    actuators_set_buzzer(true);
+    vTaskDelay(pdMS_TO_TICKS(CONFIG_BURST_QUICK_BEEP_MS));
+    actuators_set_buzzer(false);
+
+    /* Pisca C (laranja) N vezes e retorna a W (branco) */
+    static const led_status_color_t flash_color  = CONFIG_LED_COLOR_BURST_FLASH;
+    static const led_status_color_t return_color = CONFIG_LED_COLOR_BURST_WAIT;
+
+    led_status_flash_and_set(&flash_color, &return_color,
+                             CONFIG_BURST_FLASH_ON_MS,
+                             CONFIG_BURST_FLASH_OFF_MS,
+                             CONFIG_BURST_FLASH_COUNT);
+}
+
+void actuators_burst_failed_feedback(void)
+{
+    if (!g_initialized) {
+        ESP_LOGW(TAG, "actuators_burst_failed_feedback: atuadores não "
+                      "inicializados");
+        return;
+    }
+
+    ESP_LOGW(TAG, "Burst failed feedback: beep %d ms + %d piscadas "
+                  "vermelhas",
+             CONFIG_BURST_FAILED_BEEP_MS, CONFIG_BURST_FAILED_FLASH_COUNT);
+
+    /* Beep longo */
+    actuators_set_buzzer(true);
+    vTaskDelay(pdMS_TO_TICKS(CONFIG_BURST_FAILED_BEEP_MS));
+    actuators_set_buzzer(false);
+
+    /* Pisca vermelho N vezes e apaga */
+    static const led_status_color_t flash_color  = CONFIG_LED_COLOR_BURST_FAILED;
+    static const led_status_color_t return_color = { 0, 0, 0 };
+
+    led_status_flash_and_set(&flash_color, &return_color,
+                             CONFIG_BURST_FAILED_FLASH_ON_MS,
+                             CONFIG_BURST_FAILED_FLASH_OFF_MS,
+                             CONFIG_BURST_FAILED_FLASH_COUNT);
+}
+
+
+void actuators_reject_flash(void)
+{
+    if (!g_initialized) {
+        ESP_LOGW(TAG, "actuators_reject_flash: atuadores não inicializados");
+        return;
+    }
+
+    ESP_LOGD(TAG, "Reject flash: beep %d ms + %d piscada(s) vermelha(s)",
+             CONFIG_BURST_REJECT_BEEP_MS, CONFIG_BURST_REJECT_FLASH_COUNT);
+
+    actuators_set_buzzer(true);
+    vTaskDelay(pdMS_TO_TICKS(CONFIG_BURST_REJECT_BEEP_MS));
+    actuators_set_buzzer(false);
+
+    static const led_status_color_t flash_color  = CONFIG_LED_COLOR_BURST_FAILED;
+    static const led_status_color_t return_color = CONFIG_LED_COLOR_BURST_WAIT;
+
+    led_status_flash_and_set(&flash_color, &return_color,
+                             CONFIG_BURST_REJECT_FLASH_ON_MS,
+                             CONFIG_BURST_REJECT_FLASH_OFF_MS,
+                             CONFIG_BURST_REJECT_FLASH_COUNT);
 }
 
 /* ============================================================================

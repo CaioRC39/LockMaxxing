@@ -105,8 +105,7 @@
  * sinalização visual usa o WS2812 onboard (ver §7).
  * ========================================================================== */
 
-#define CONFIG_GPIO_BUZZER              3
-#define CONFIG_LEVEL_BUZZER_ON          1
+#define CONFIG_GPIO_BUZZER              47
 
 #define CONFIG_GPIO_SERVO               21
 
@@ -170,7 +169,38 @@
 #define CONFIG_SERVO_RETURN_MS          800
 
 /* --- Buzzer --- */
-#define CONFIG_BUZZER_DURATION_MS       3000
+//#define CONFIG_BUZZER_DURATION_MS       3000
+
+/* --- Buzzer passivo --- */
+#define CONFIG_BUZZER_TIMER         LEDC_TIMER_2
+#define CONFIG_BUZZER_CHANNEL       LEDC_CHANNEL_2
+#define CONFIG_BUZZER_DUTY_RES      LEDC_TIMER_10_BIT
+#define CONFIG_BUZZER_FREQ_HZ       2000            // Frequência padrão (modo on/off legado)
+#define CONFIG_BUZZER_DUTY_ON       256             // 25% de 1023 (volume)
+#define CONFIG_BUZZER_NOTE_GAP_MS   20              // Pausa staccato entre notas
+
+/* --- Buzzer passivo — notas musicais (Hz) ---
+ *
+ * Usadas pelo mecanismo de melodia em actuators.c: a frequência do
+ * timer LEDC é ajustada por nota (ledc_set_freq) e a sequência é
+ * reproduzida como em zelda.c. A melodia do Zelda NÃO é usada — cada
+ * evento tem sua própria sequência definida em actuators.c.
+ */
+#define CONFIG_NOTE_C4              262
+#define CONFIG_NOTE_D4              294
+#define CONFIG_NOTE_E4              330
+#define CONFIG_NOTE_F4              349
+#define CONFIG_NOTE_G4              392
+#define CONFIG_NOTE_A4              440
+#define CONFIG_NOTE_B4              494
+#define CONFIG_NOTE_C5              523
+#define CONFIG_NOTE_D5              587
+#define CONFIG_NOTE_E5              659
+#define CONFIG_NOTE_F5              698
+#define CONFIG_NOTE_G5              784
+#define CONFIG_NOTE_A5              880
+#define CONFIG_NOTE_B5              988
+#define CONFIG_NOTE_C6              1047
 
 /* --- LEDs discretos (LEGADO — não usados) --- */
 /* As constantes abaixo existem apenas para compatibilidade com código
